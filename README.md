@@ -444,3 +444,10 @@ Authored by an isolated blind subagent with zero access to SPINE source code, te
 ## 📄 License
 
 MIT License. Built by [Infinity TechStack](https://infinitytechstack.uk).
+---
+
+## Live Reality Gateway Lab & Ecosystem
+
+- **Project SPINE Interactive 33-Vertebrae Simulator & Benchmarks:** [https://infinitytechstack.uk/spine](https://infinitytechstack.uk/spine)
+- **Companion Epistemic Grounding Engine (ChronoFact):** [https://infinitytechstack.uk/chronofact](https://infinitytechstack.uk/chronofact)
+- **Full Systems Portfolio:** [https://infinitytechstack.uk/consulting](https://infinitytechstack.uk/consulting)
