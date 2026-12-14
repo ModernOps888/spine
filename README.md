@@ -1,6 +1,6 @@
 # 🛡️ SPINE: Biological-Cybernetic Anti-Sycophancy Reality Gateway & HUD
 
-[![Release: v1.5.0](https://img.shields.io/badge/Release-v1.5.0-emerald.svg)](https://github.com/ModernOps888/spine/releases/tag/v1.5.0)
+[![Release: v1.5.1](https://img.shields.io/badge/Release-v1.5.1-emerald.svg)](https://github.com/ModernOps888/spine/releases/tag/v1.5.1)
 [![Rust](https://img.shields.io/badge/Rust-2021_Edition-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Tests: 66/66 Passed](https://img.shields.io/badge/Tests-66%2F66_Passed-brightgreen.svg)](https://github.com/ModernOps888/spine)
 [![React](https://img.shields.io/badge/React-19.3-blue.svg?logo=react)](https://react.dev/)
@@ -14,7 +14,7 @@ Paired with a real-time **React 19 Telemetry HUD** (`:3333`), SPINE inspects LLM
 
 ---
 
-## What's New in v1.5.0 (Dec 14, 2026 Horizon, CVE Fixes & Completion Audit)
+## What's New in v1.5.1 (Dec 14, 2026 Horizon, CVE Fixes & Completion Audit)
 
 - **Security & CVE Remediation (`0` npm / Cargo Audit Errors):**
   - Upgraded `vite` to `>=8.3.7` (patching CVE-2026-140097), bound both `vite.config.ts` and `start.sh` strictly to `127.0.0.1`, updated `rustls` (`0.23.49`), `rustls-webpki` (`0.103.17`), `tokio` (`1.54.2`), and `rustix` (`1.1.6`), and deduplicated `tower-http` to a single `0.6.11` dependency.

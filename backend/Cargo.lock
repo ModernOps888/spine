@@ -1270,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "spine-gateway"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "aho-corasick",
  "async-stream",

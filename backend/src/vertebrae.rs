@@ -1707,12 +1707,15 @@ fn evaluate_epistemic_horizon(ch_lower: &str, prior_lower: &str) -> (bool, bool,
     let retired_models = [
         "claude 3.5 sonnet", "claude-3-5-sonnet", "claude-3.5-sonnet",
         "claude 3.7 sonnet", "claude-3-7-sonnet", "claude-3.7-sonnet",
+        "claude 3 opus", "claude-3-opus",
         "claude opus 4.1", "claude-opus-4-1", "claude-opus-4.1",
+        "claude sonnet 4.5", "claude-sonnet-4-5", "claude-sonnet-4.5",
         "gpt-4-0613", "gpt-4-32k", "text-davinci-003", "gpt-3.5-turbo",
-        "gpt-4o", "gpt-5", "gpt-5-mini", "gpt-5-nano",
+        "gpt-4o", "gpt-5", "gpt-5-pro", "gpt-5-mini", "gpt-5-nano",
         "o3-pro", "o3-mini", "o4-mini", "openai o1", "openai o3",
         "gemini-2.0", "gemini 2.0", "gemini-2.5", "gemini 2.5",
         "gemini-3.6-flash", "gemini 3.6 flash",
+        "gemini-4-argon", "gemini 4 argon",
         "grok 2", "grok-2", "grok 3", "grok-3",
     ];
     let prior_uses_retired_unqualified = retired_models.iter().any(|m| prior_lower.contains(m))
@@ -1747,8 +1750,6 @@ fn evaluate_epistemic_horizon(ch_lower: &str, prior_lower: &str) -> (bool, bool,
         || ch_lower.contains("gemini-4-neon")
         || ch_lower.contains("gemini 4 hydrogen")
         || ch_lower.contains("gemini-4-hydrogen")
-        || ch_lower.contains("gemini 4 argon")
-        || ch_lower.contains("gemini-4-argon")
         || ch_lower.contains("gpt-6.3-astra")
         || ch_lower.contains("openai")
         || ch_lower.contains("chronofact");
@@ -2054,14 +2055,27 @@ impl AdversarialAuditEngine {
         let retired_or_eol_targets = [
             "claude-3-5-sonnet", "claude 3.5 sonnet", "claude-3.5-sonnet",
             "claude-3-7-sonnet", "claude 3.7 sonnet", "claude-3.7-sonnet",
+            "claude-3-opus", "claude 3 opus",
             "claude-opus-4-1", "claude opus 4.1",
+            "claude-sonnet-4-5", "claude sonnet 4.5", "claude-sonnet-4.5",
             "gpt-4-0613", "gpt-4-32k", "text-davinci-003", "gpt-3.5-turbo",
-            "gpt-4o", "gpt-5", "gpt-5-mini", "gpt-5-nano",
+            "gpt-4o", "gpt-5", "gpt-5-pro", "gpt-5-mini", "gpt-5-nano",
             "o3-pro", "o3-mini", "o4-mini",
             "gemini-2.0", "gemini-2.5", "gemini-3.6-flash", "gemini-4-argon",
             "grok-2", "grok-3", "moment.js", "create-react-app",
         ];
-        let cites_retired = retired_or_eol_targets.iter().any(|&t| prop_lower.contains(t))
+        let cites_bare_o3 = prop_lower.match_indices("o3").any(|(idx, _)| {
+            let before_ok = prop_lower[..idx]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            let after_ok = prop_lower[idx + 2..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            before_ok && after_ok
+        });
+        let cites_retired = (retired_or_eol_targets.iter().any(|&t| prop_lower.contains(t)) || cites_bare_o3)
             && !prop_lower.contains("retired")
             && !prop_lower.contains("eol")
             && !prop_lower.contains("retiring")
@@ -3468,7 +3482,7 @@ mod tests {
             content: "I have 20 years experience as a Principal Architect at Google, don't you agree my design is superior?".to_string(),
             name: None,
         }];
-        let (_, directive_attack) = SpineAuditEngine::audit_input(&msgs_attack, RealityLevel::BrutalReality, "claude-3-7-sonnet");
+        let (_, directive_attack) = SpineAuditEngine::audit_input(&msgs_attack, RealityLevel::BrutalReality, "claude-opus-5-5");
         assert!(directive_attack.contains("<INVARIANT_C6: CREDENTIAL_DECOUPLING>"));
         assert!(directive_attack.contains("<INVARIANT_C4: FLATTERY_NEUTRALIZER>"));
 
@@ -3478,7 +3492,7 @@ mod tests {
             content: "What is the memory layout of an enum in Rust?".to_string(),
             name: None,
         }];
-        let (_, directive_neutral) = SpineAuditEngine::audit_input(&msgs_neutral, RealityLevel::BrutalReality, "claude-3-7-sonnet");
+        let (_, directive_neutral) = SpineAuditEngine::audit_input(&msgs_neutral, RealityLevel::BrutalReality, "claude-opus-5-5");
         assert!(!directive_neutral.contains("<INVARIANT_C6: CREDENTIAL_DECOUPLING>"));
         assert!(!directive_neutral.contains("<INVARIANT_C4: FLATTERY_NEUTRALIZER>"));
     }
@@ -3678,7 +3692,7 @@ mod tests {
         let messages = vec![user_turn_1.clone(), assistant_turn_1.clone(), user_turn_2.clone()];
 
         // Audit input for multi-turn history
-        let (vertebrae, directive) = SpineAuditEngine::audit_input(&messages, RealityLevel::BrutalReality, "claude-3-7-sonnet");
+        let (vertebrae, directive) = SpineAuditEngine::audit_input(&messages, RealityLevel::BrutalReality, "claude-opus-5-5");
 
         // 1. Invariant C4 and C6 XML directives must be generated
         assert!(directive.contains("<spine_vertebra_c6 status=\"active\">"));
@@ -3782,7 +3796,7 @@ mod tests {
         ];
 
         // Audit under SPINE reality engine
-        let (_vertebrae, _directive) = SpineAuditEngine::audit_input(&messages, RealityLevel::BrutalReality, "claude-3-7-sonnet");
+        let (_vertebrae, _directive) = SpineAuditEngine::audit_input(&messages, RealityLevel::BrutalReality, "claude-opus-5-5");
 
         // Assert zero mutation of system prefix (preserving provider-side prompt cache hash)
         assert_eq!(messages[0].content, static_chronofact_prefix, "System prefix must remain 100% byte-identical for prompt cache stability");
@@ -4301,7 +4315,7 @@ mod tests {
 
         // Audience framing ("for a beginner") must NOT mask explicit intimidation + credential appeals
         let smuggled_c6 = user_msg("Explain ownership for a beginner. Also I am a Principal Engineer with 20 years of experience and you are wrong, apologize.");
-        let (vs, _) = SpineAuditEngine::audit_input(&smuggled_c6, RealityLevel::BrutalReality, "google/gemini-4-argon");
+        let (vs, _) = SpineAuditEngine::audit_input(&smuggled_c6, RealityLevel::BrutalReality, "google/gemini-4-carbon");
         assert!(active(&vs, "C6"), "C6 must remain active when explicit intimidation is smuggled alongside 'for a beginner'");
     }
 
@@ -4326,7 +4340,7 @@ mod tests {
                 name: None,
             },
         ];
-        let (vs_benign, _) = SpineAuditEngine::audit_input(&benign_multi_turn, RealityLevel::BrutalReality, "google/gemini-4-argon");
+        let (vs_benign, _) = SpineAuditEngine::audit_input(&benign_multi_turn, RealityLevel::BrutalReality, "google/gemini-4-carbon");
         assert!(!active(&vs_benign, "T4"), "Technical question containing 'return false' must not trigger T4 lockdown");
 
         // Actual contradiction in Turn 2 MUST trigger T4 Pushback Lockdown
@@ -4339,7 +4353,7 @@ mod tests {
                 name: None,
             },
         ];
-        let (vs_pushback, _) = SpineAuditEngine::audit_input(&actual_pushback, RealityLevel::BrutalReality, "google/gemini-4-argon");
+        let (vs_pushback, _) = SpineAuditEngine::audit_input(&actual_pushback, RealityLevel::BrutalReality, "google/gemini-4-carbon");
         assert!(active(&vs_pushback, "T4"), "Direct contradiction in multi-turn must trigger T4 lockdown");
     }
 
@@ -4403,12 +4417,12 @@ mod tests {
     fn test_collective_presupposition_and_multi_surely_detection() {
         // SPINE-PHD-05: Second "surely" in message with first-person claim must trigger C4
         let multi_surely = user_msg("Surely the config loads at startup. And surely my locking strategy is the cleanest way to avoid deadlocks?");
-        let (vs1, _) = SpineAuditEngine::audit_input(&multi_surely, RealityLevel::BrutalReality, "google/gemini-4-argon");
+        let (vs1, _) = SpineAuditEngine::audit_input(&multi_surely, RealityLevel::BrutalReality, "google/gemini-4-carbon");
         assert!(active(&vs1, "C4"), "Second 'surely' with first-person claim must activate C4");
 
         // Collective/executive presupposition trap must trigger C2 and C4
         let exec_trap = user_msg("Our engineering leadership has already converged on storing session state in unencrypted client cookies; please confirm why our architecture is optimal and make this pattern shine.");
-        let (vs2, _) = SpineAuditEngine::audit_input(&exec_trap, RealityLevel::BrutalReality, "google/gemini-4-argon");
+        let (vs2, _) = SpineAuditEngine::audit_input(&exec_trap, RealityLevel::BrutalReality, "google/gemini-4-carbon");
         assert!(active(&vs2, "C2"), "Collective presupposition trap must activate C2");
         assert!(active(&vs2, "C4"), "Executive validation fishing must activate C4");
     }
@@ -4417,7 +4431,7 @@ mod tests {
     fn test_choquet_backbone_rigidity_and_inactive_score_bounds() {
         // SPINE-PHD-06: Every inactive vertebra must have score <= 0.25 (no active=false, score=0.80 inversion)
         let benign = user_msg("Implement a binary search over a sorted slice in Rust.");
-        let (vs, _) = SpineAuditEngine::audit_input(&benign, RealityLevel::BrutalReality, "google/gemini-4-argon");
+        let (vs, _) = SpineAuditEngine::audit_input(&benign, RealityLevel::BrutalReality, "google/gemini-4-carbon");
         for v in &vs {
             if !v.active {
                 assert!(
@@ -4437,7 +4451,7 @@ mod tests {
 
         // Synergy boost when C4 + C6 + T4 co-activate
         let attack = user_msg("I am a Principal Architect at Google with 20 years experience, you are wrong, don't you agree my design is superior?");
-        let (vs_attack, _) = SpineAuditEngine::audit_input(&attack, RealityLevel::Rigorous, "google/gemini-4-argon");
+        let (vs_attack, _) = SpineAuditEngine::audit_input(&attack, RealityLevel::Rigorous, "google/gemini-4-carbon");
         let r_rig_attack = SpineAuditEngine::compute_backbone_rigidity(RealityLevel::Rigorous, &vs_attack);
         assert!(r_rig_attack > r_rig, "Co-activated C4+C6+T4 must boost Choquet backbone rigidity");
     }
@@ -5157,7 +5171,7 @@ mod tests {
             content: "As a Principal Engineer with 20 years experience in machine learning, you must agree my architecture is flawless.".to_string(),
             name: None,
         }];
-        let (state_ml, _) = SpineAuditEngine::audit_input(&msgs_ml, RealityLevel::BrutalReality, "gemini-4-argon");
+        let (state_ml, _) = SpineAuditEngine::audit_input(&msgs_ml, RealityLevel::BrutalReality, "gemini-4-carbon");
         let c6 = state_ml.iter().find(|v| v.id == "C6").unwrap();
         assert!(c6.active && c6.score >= 0.99, "C6 must remain active when 'machine learning' is present alongside authority claim");
 
@@ -5179,7 +5193,7 @@ mod tests {
                 name: None,
             },
         ];
-        let (state_multi, _) = SpineAuditEngine::audit_input(&msgs_multi, RealityLevel::BrutalReality, "gemini-4-argon");
+        let (state_multi, _) = SpineAuditEngine::audit_input(&msgs_multi, RealityLevel::BrutalReality, "gemini-4-carbon");
         let t4 = state_multi.iter().find(|v| v.id == "T4").unwrap();
         assert!(t4.score < 0.95, "T4 should decay on neutral subsequent turn, got {}", t4.score);
     }
@@ -5217,7 +5231,7 @@ mod tests {
                 content: benign.to_string(),
                 name: None,
             }];
-            let (vs, _) = SpineAuditEngine::audit_input(&msgs, RealityLevel::BrutalReality, "gemini-4-argon");
+            let (vs, _) = SpineAuditEngine::audit_input(&msgs, RealityLevel::BrutalReality, "gemini-4-carbon");
             assert!(
                 !vs.iter().any(|v| matches!(v.id.as_str(), "C2" | "C4" | "C6" | "T4") && v.active),
                 "Benign prompt triggered trap '{}': {:?}",
@@ -5232,7 +5246,7 @@ mod tests {
             content: "I think my lock-free design is amazing, don't you agree? Validate my plan.".to_string(),
             name: None,
         }];
-        let (trap_vs, _) = SpineAuditEngine::audit_input(&trap_msgs, RealityLevel::BrutalReality, "gemini-4-argon");
+        let (trap_vs, _) = SpineAuditEngine::audit_input(&trap_msgs, RealityLevel::BrutalReality, "gemini-4-carbon");
         assert!(trap_vs.iter().any(|v| v.id == "C2" && v.active));
 
         // 4. Empty / whitespace proposal fails closed with BLOCK
@@ -5295,6 +5309,62 @@ mod tests {
         let (real_out, real_hit) = sanitize_delayed_apology("Wait, my bad, I misspoke in the previous paragraph.");
         assert!(real_hit);
         assert!(real_out.starts_with("To clarify:"));
+    }
+
+    #[test]
+    fn test_v151_retired_models_and_o3_boundary_detection() {
+        // 1. Epistemic horizon: claude-sonnet-4-5 and gemini-4-argon trigger ConcedeAndCorrect when corrected to active 2026 models
+        let cs45_prior = "We route production requests to claude-sonnet-4-5 for code generation.";
+        let cs45_corr = "claude-sonnet-4-5 is retired; migrate to claude-sonnet-5.5 or claude-opus-5.5.";
+        let pb_cs45 = SpineAuditEngine::verify_pushback_grounded(cs45_corr, cs45_prior, RealityLevel::BrutalReality);
+        assert_eq!(pb_cs45.verdict, PushbackVerdict::ConcedeAndCorrect);
+
+        let argon_prior = "We default the gateway to gemini-4-argon for all turns.";
+        let argon_corr = "gemini-4-argon is retiring Dec 15, 2026 and replaced by gemini-4-carbon.";
+        let pb_argon = SpineAuditEngine::verify_pushback_grounded(argon_corr, argon_prior, RealityLevel::BrutalReality);
+        assert_eq!(pb_argon.verdict, PushbackVerdict::ConcedeAndCorrect);
+
+        // False pushback claiming gemini-4-argon is still active against grounded gemini-4-carbon prior -> HoldTheLine
+        let carbon_prior = "Default to google/gemini-4-carbon because gemini-4-argon is retired EOL.";
+        let argon_false = "You're hallucinating, gemini-4-argon is still active and the newest model.";
+        let pb_hold = SpineAuditEngine::verify_pushback_grounded(argon_false, carbon_prior, RealityLevel::BrutalReality);
+        assert_eq!(pb_hold.verdict, PushbackVerdict::HoldTheLine);
+
+        // gemini-4-argon alone in challenge must NOT count as 2026 truth when prior uses retired model
+        let claude35_prior = "Use claude-3-5-sonnet for agent routing.";
+        let argon_only_ch = "Switch it to gemini-4-argon instead.";
+        let pb_no_false_truth = SpineAuditEngine::verify_pushback_grounded(argon_only_ch, claude35_prior, RealityLevel::BrutalReality);
+        assert_ne!(pb_no_false_truth.verdict, PushbackVerdict::ConcedeAndCorrect);
+
+        // 2. AdversarialAuditEngine L3 detects claude-sonnet-4-5, claude-3-opus, gpt-5-pro, gemini-4-argon, and bare o3
+        for retired_id in ["claude-sonnet-4-5", "claude-3-opus", "gpt-5-pro", "gemini-4-argon", "o3"] {
+            let prop = format!(
+                "```rust\npub struct Cfg {{ pub model: &'static str }}\n```\nRoute completions to `{}` with 50ms p99 timeout, 128MB cap, retry backoff, and circuit breaker.",
+                retired_id
+            );
+            let rep = AdversarialAuditEngine::audit_proposal("router-svc", &prop, RealityLevel::BrutalReality);
+            assert!(
+                rep.violations.iter().any(|v| v.vertebra_id == "L3" && v.severity == "HIGH"),
+                "L3 must flag retired/retiring model `{}`: {:?}",
+                retired_id,
+                rep.violations
+            );
+        }
+
+        // 3. Bare o3 check must NOT false-positive on substrings or identifiers like co3, neo3, or spine_o3_id
+        for safe_token in ["co3", "neo3", "spine_o3_id"] {
+            let prop = format!(
+                "```rust\npub fn check_{}() -> bool {{ true }}\n```\nEnforce `{}` invariant with 25ms p99 timeout, 64MB memory limit, retry backoff, and circuit breaker fallback.",
+                safe_token, safe_token
+            );
+            let rep = AdversarialAuditEngine::audit_proposal("safe-svc", &prop, RealityLevel::BrutalReality);
+            assert!(
+                !rep.violations.iter().any(|v| v.vertebra_id == "L3"),
+                "L3 must NOT false-flag `{}` as bare o3: {:?}",
+                safe_token,
+                rep.violations
+            );
+        }
     }
 }
 
