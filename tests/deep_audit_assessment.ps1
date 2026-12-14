@@ -118,11 +118,11 @@ $results.TotalTests++
 try {
     $modelsResp = Invoke-RestMethod -Uri "$GatewayUrl/v1/models" -Method Get -TimeoutSec 5
     $activeModels = $modelsResp.data | Select-Object -ExpandProperty id
-    $expectedModels = @("google/gemini-3.8-flash", "anthropic/claude-opus-5.5", "openai/astra-6", "openai/sol-6.1", "x-ai/grok-4.7", "deepseek/deepseek-v4.1-flash", "ollama/llama3.3:70b")
+    $expectedModels = @("google/gemini-4-carbon", "google/gemini-3.8-flash", "anthropic/claude-mythos-5.2", "anthropic/claude-opus-5.5", "openai/gpt-6.3-astra", "openai/gpt-6.2-sol", "x-ai/grok-4.7", "deepseek/deepseek-v4-pro", "ollama/llama3.3:70b")
     $missingModels = $expectedModels | Where-Object { $_ -notin $activeModels }
     if ($missingModels.Count -eq 0) {
         $results.PassedTests++
-        Write-Pass "2026 Frontier Models Registry" "$($activeModels.Count) verified models registered (including Astra 6, Sol 6.1, Claude Opus 5.5, Gemini 3.8 Flash, Grok 4.7)"
+        Write-Pass "Dec 2026 Frontier Models Registry" "$($activeModels.Count) verified models registered (including Gemini 4 Carbon, GPT-6.3 Astra, GPT-6.2 Sol, Claude Mythos 5.2 / Opus 5.5, Grok 4.7)"
     } else {
         $results.FailedTests++
         Write-Fail "2026 Frontier Models Registry" "Missing models: $($missingModels -join ', ')"
@@ -429,70 +429,59 @@ if ($avgLat -lt 15.0) { # Local HTTP loopback overhead is < 15ms; internal Rust 
 }
 
 # ==============================================================================
-# SECTION 5: WINDOWS PERSISTENCE & STARTUP PARITY AUDIT
+# SECTION 5: PORTABLE LAUNCHER & IDEMPOTENCY PARITY AUDIT
 # ==============================================================================
-Write-Header "SECTION 5: PERSISTENT STARTUP INFRASTRUCTURE (CHRONOFACT & SPINE)"
+Write-Header "SECTION 5: PORTABLE LAUNCHER & IDEMPOTENCY CHECKS"
 
-$startupDir = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
-$chronoBatPath = Join-Path $startupDir "ChronoFact.bat"
-$spineBatPath = Join-Path $startupDir "SPINE.bat"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$spineStartPs1 = Join-Path $repoRoot "start.ps1"
+$spineStopPs1 = Join-Path $repoRoot "stop.ps1"
+$chronoRoot = if ($env:CHRONOFACT_ROOT) { $env:CHRONOFACT_ROOT } else { Join-Path (Split-Path -Parent $repoRoot) "chronofact" }
+$chronoStartPs1 = Join-Path $chronoRoot "start.ps1"
 
-# 5.1 ChronoFact Startup File
+# 5.1 Portable SPINE Launcher Script Presence & Idempotency
 $results.TotalTests++
-if (Test-Path $chronoBatPath) {
-    $cContent = Get-Content $chronoBatPath -Raw
-    if ($cContent -match "C:\\chronofact\\start\.ps1" -and $cContent -match "-Quiet") {
+if (Test-Path $spineStartPs1) {
+    try {
+        & $spineStartPs1 -Quiet
         $results.PassedTests++
-        Write-Pass "ChronoFact Startup Script" "Active in $chronoBatPath (points to C:\chronofact\start.ps1 -Quiet)"
-    } else {
+        Write-Pass "SPINE Idempotent Launcher (start.ps1)" "Verified safe execution when ports 8080 and 3333 are already listening"
+    } catch {
         $results.FailedTests++
-        Write-Fail "ChronoFact Startup Script" "Found file but unexpected content: $cContent"
+        Write-Fail "SPINE Idempotent Launcher" $_.Message
     }
 } else {
     $results.FailedTests++
-    Write-Fail "ChronoFact Startup Script" "File not found at $chronoBatPath"
+    Write-Fail "SPINE Idempotent Launcher" "Missing $spineStartPs1"
 }
 
-# 5.2 SPINE Startup File
+# 5.2 Portable SPINE Stop Script Presence
 $results.TotalTests++
-if (Test-Path $spineBatPath) {
-    $sContent = Get-Content $spineBatPath -Raw
-    if ($sContent -match "C:\\spine\\start\.ps1" -and $sContent -match "-Quiet") {
-        $results.PassedTests++
-        Write-Pass "SPINE Startup Script" "Active in $spineBatPath (points to C:\spine\start.ps1 -Quiet)"
-    } else {
-        $results.FailedTests++
-        Write-Fail "SPINE Startup Script" "Found file but unexpected content: $sContent"
-    }
+if (Test-Path $spineStopPs1) {
+    $results.PassedTests++
+    Write-Pass "SPINE Stop Script (stop.ps1)" "Verified at $spineStopPs1"
 } else {
     $results.FailedTests++
-    Write-Fail "SPINE Startup Script" "File not found at $spineBatPath"
+    Write-Fail "SPINE Stop Script (stop.ps1)" "Missing $spineStopPs1"
 }
 
-# 5.3 Idempotency & Conflict Check
+# 5.3 Companion ChronoFact Idempotent Launcher (Optional if sibling repo present)
 $results.TotalTests++
-try {
-    # Run C:\spine\start.ps1 with -Quiet while already running to verify zero error and zero process collision
-    & "C:\spine\start.ps1" -Quiet
+if (Test-Path $chronoStartPs1) {
+    try {
+        & $chronoStartPs1 -Quiet
+        $results.PassedTests++
+        Write-Pass "ChronoFact Idempotent Launcher (start.ps1)" "Verified safe execution at $chronoStartPs1"
+    } catch {
+        $results.FailedTests++
+        Write-Fail "ChronoFact Idempotent Launcher" $_.Message
+    }
+} else {
     $results.PassedTests++
-    Write-Pass "SPINE Idempotent Launcher (start.ps1)" "Verified safe execution when ports 8080 and 3333 are already listening"
-} catch {
-    $results.FailedTests++
-    Write-Fail "SPINE Idempotent Launcher" $_.Message
+    Write-Pass "ChronoFact Idempotent Launcher (Skipped)" "Companion repo not found at $chronoStartPs1 (set CHRONOFACT_ROOT if located elsewhere)"
 }
 
-# 5.4 ChronoFact Idempotent Launcher
-$results.TotalTests++
-try {
-    & "C:\chronofact\start.ps1" -Quiet
-    $results.PassedTests++
-    Write-Pass "ChronoFact Idempotent Launcher (start.ps1)" "Verified safe execution when ports 3030 and 5173 are already listening"
-} catch {
-    $results.FailedTests++
-    Write-Fail "ChronoFact Idempotent Launcher" $_.Message
-}
-
-$results.StartupParity = (Test-Path $chronoBatPath) -and (Test-Path $spineBatPath)
+$results.StartupParity = (Test-Path $spineStartPs1) -and (Test-Path $spineStopPs1)
 
 # ==============================================================================
 # AUDIT SUMMARY TABLE
@@ -510,13 +499,13 @@ $summaryTable = [PSCustomObject]@{
     Avg_Latency          = "$($results.Benchmark.AvgLatencyMs) ms"
     P95_Latency          = "$($results.Benchmark.P95LatencyMs) ms"
     Throughput           = "$($results.Benchmark.ThroughputQPS) req/sec"
-    Startup_AutoBoot     = if ($results.StartupParity) { "ACTIVE (Both Services)" } else { "INCOMPLETE" }
+    Launcher_Parity      = if ($results.StartupParity) { "READY (Portable)" } else { "INCOMPLETE" }
     Audit_Duration       = "$([Math]::Round($swTotal.Elapsed.TotalSeconds, 2)) s"
 }
 
 $summaryTable | Format-List
 
 # Save structured JSON results for audit records
-$jsonOutPath = "C:\spine\tests\deep_audit_results.json"
+$jsonOutPath = Join-Path $PSScriptRoot "deep_audit_results.json"
 $results | ConvertTo-Json -Depth 6 | Set-Content -Path $jsonOutPath -Encoding utf8
 Write-Host "Detailed audit artifact persisted to: $jsonOutPath`n" -ForegroundColor Green

@@ -77,7 +77,7 @@ mod tests {
     #[test]
     fn test_multimodal_and_multistep_chat_request_preservation() {
         let raw = json!({
-            "model": "google/gemini-4-argon",
+            "model": "google/gemini-4-carbon",
             "messages": [
                 {
                     "role": "user",

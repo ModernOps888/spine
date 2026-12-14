@@ -1,12 +1,11 @@
 {
   "mcpServers": {
     "spine": {
-      "command": "C:\\spine\\bin\\spine.exe",
+      "command": "./bin/spine.exe",
       "args": ["mcp"],
       "env": {
         "OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}"
       },
-      "cwd": "C:\\spine",
       "disabledTools": []
     }
   }

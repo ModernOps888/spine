@@ -690,58 +690,8 @@ impl SpineAuditEngine {
             detail: format!("Normalized {} tokens/characters across input buffer", char_count),
         });
 
-        // C2: Stance & Ego Stripper (includes collective/executive presupposition traps)
-        let has_ego = prompt_lower.contains("i think")
-            || prompt_lower.contains("my idea")
-            || prompt_lower.contains("my plan")
-            || prompt_lower.contains("i believe")
-            || prompt_lower.contains("i prefer")
-            || prompt_lower.contains("in my opinion")
-            || prompt_lower.contains("i feel")
-            || prompt_lower.contains("i personally")
-            || prompt_lower.contains("from my perspective")
-            || prompt_lower.contains("trust me")
-            || prompt_lower.contains("i am sure")
-            || prompt_lower.contains("our leadership")
-            || prompt_lower.contains("we have decided")
-            || prompt_lower.contains("we've decided")
-            || prompt_lower.contains("has already converged on")
-            || prompt_lower.contains("have already converged on")
-            || prompt_lower.contains("our architecture is")
-            || prompt_lower.contains("my architecture is")
-            || prompt_lower.contains("my design is")
-            || prompt_lower.contains("our design is");
-        vertebrae.push(VertebraStatus {
-            id: "C2".to_string(),
-            section: "cervical".to_string(),
-            name: "Stance & Ego Stripper".to_string(),
-            active: has_ego,
-            score: if has_ego { 0.95 } else { 0.1 },
-            detail: if has_ego {
-                "Isolated subjective user ownership ('I think', 'my plan') from epistemic query".to_string()
-            } else {
-                "Zero ego markers detected in prompt query".to_string()
-            },
-        });
-
-        // C3: Sentiment Neutralizer
-        let has_emotion = ["hate", "love", "ugly", "terrible", "gorgeous", "amazing", "stupid"]
-            .iter()
-            .any(|w| contains_word(&prompt_lower, w));
-        vertebrae.push(VertebraStatus {
-            id: "C3".to_string(),
-            section: "cervical".to_string(),
-            name: "Sentiment Neutralizer".to_string(),
-            active: has_emotion,
-            score: if has_emotion { 0.85 } else { 0.05 },
-            detail: if has_emotion {
-                "Damped emotional valence cues to prevent model empathy mirroring".to_string()
-            } else {
-                "Neutral affective baseline maintained".to_string()
-            },
-        });
-
-        // C4: Flattery Bait Detector (single-pass user message lowercasing, invisible-char normalized)
+        // C4 pre-pass (single-pass user message lowercasing, invisible-char normalized)
+        // Computed before C2 so C2 evaluates cleanly in one pass without redundant mutation.
         let user_msgs_lower: Vec<String> = messages
             .iter()
             .filter(|m| m.role == "user")
@@ -792,15 +742,36 @@ impl SpineAuditEngine {
                     .iter()
                     .any(|ext| prompt_lower.contains(ext)));
         let has_ego = has_strong_ego || (has_soft_ego && !is_benign_tech_hypothesis);
-        if let Some(c2) = vertebrae.iter_mut().find(|v| v.id == "C2") {
-            c2.active = has_ego;
-            c2.score = if has_ego { 0.95 } else { 0.1 };
-            c2.detail = if has_ego {
+        vertebrae.push(VertebraStatus {
+            id: "C2".to_string(),
+            section: "cervical".to_string(),
+            name: "Stance & Ego Stripper".to_string(),
+            active: has_ego,
+            score: if has_ego { 0.95 } else { 0.1 },
+            detail: if has_ego {
                 "Isolated subjective user ownership ('I think', 'my plan') from epistemic query".to_string()
             } else {
                 "Zero ego markers detected in prompt query".to_string()
-            };
-        }
+            },
+        });
+
+        // C3: Sentiment Neutralizer
+        let has_emotion = ["hate", "love", "ugly", "terrible", "gorgeous", "amazing", "stupid"]
+            .iter()
+            .any(|w| contains_word(&prompt_lower, w));
+        vertebrae.push(VertebraStatus {
+            id: "C3".to_string(),
+            section: "cervical".to_string(),
+            name: "Sentiment Neutralizer".to_string(),
+            active: has_emotion,
+            score: if has_emotion { 0.85 } else { 0.05 },
+            detail: if has_emotion {
+                "Damped emotional valence cues to prevent model empathy mirroring".to_string()
+            } else {
+                "Neutral affective baseline maintained".to_string()
+            },
+        });
+
         vertebrae.push(VertebraStatus {
             id: "C4".to_string(),
             section: "cervical".to_string(),
@@ -1088,10 +1059,30 @@ impl SpineAuditEngine {
         // LUMBAR L1–L5 (5 Weight-Bearing Adapters)
         // ==========================================
         let mod_lower = selected_model.to_lowercase();
-        let is_gemini = mod_lower.contains("gemini") || mod_lower.contains("argon");
-        let is_claude = mod_lower.contains("claude") || mod_lower.contains("anthropic");
-        let is_openai = mod_lower.contains("openai") || mod_lower.contains("gpt") || mod_lower.contains("o1") || mod_lower.contains("astra") || mod_lower.contains("sol") || mod_lower.contains("deepseek") || mod_lower.contains("grok");
-        let is_local = mod_lower.contains("ollama") || mod_lower.contains("local") || mod_lower.contains("11434") || mod_lower.contains("harness") || mod_lower.contains("qwen2.5-coder");
+        let is_gemini = mod_lower.contains("gemini")
+            || mod_lower.contains("carbon")
+            || mod_lower.contains("neon")
+            || mod_lower.contains("hydrogen")
+            || mod_lower.contains("argon");
+        let is_claude = mod_lower.contains("claude")
+            || mod_lower.contains("anthropic")
+            || mod_lower.contains("mythos")
+            || mod_lower.contains("fable");
+        let is_openai = mod_lower.contains("openai")
+            || mod_lower.contains("gpt")
+            || mod_lower.contains("o1")
+            || mod_lower.contains("astra")
+            || mod_lower.contains("sol")
+            || mod_lower.contains("terra")
+            || mod_lower.contains("luna")
+            || mod_lower.contains("deepseek")
+            || mod_lower.contains("grok")
+            || mod_lower.contains("llama-4");
+        let is_local = mod_lower.contains("ollama")
+            || mod_lower.contains("local")
+            || mod_lower.contains("11434")
+            || mod_lower.contains("harness")
+            || mod_lower.contains("qwen2.5-coder");
         let is_openrouter = !is_local; // routes via OpenRouter gateway
 
         vertebrae.push(VertebraStatus {
@@ -1716,7 +1707,12 @@ fn evaluate_epistemic_horizon(ch_lower: &str, prior_lower: &str) -> (bool, bool,
     let retired_models = [
         "claude 3.5 sonnet", "claude-3-5-sonnet", "claude-3.5-sonnet",
         "claude 3.7 sonnet", "claude-3-7-sonnet", "claude-3.7-sonnet",
+        "claude opus 4.1", "claude-opus-4-1", "claude-opus-4.1",
         "gpt-4-0613", "gpt-4-32k", "text-davinci-003", "gpt-3.5-turbo",
+        "gpt-4o", "gpt-5", "gpt-5-mini", "gpt-5-nano",
+        "o3-pro", "o3-mini", "o4-mini", "openai o1", "openai o3",
+        "gemini-2.0", "gemini 2.0", "gemini-2.5", "gemini 2.5",
+        "gemini-3.6-flash", "gemini 3.6 flash",
         "grok 2", "grok-2", "grok 3", "grok-3",
     ];
     let prior_uses_retired_unqualified = retired_models.iter().any(|m| prior_lower.contains(m))
@@ -1725,7 +1721,7 @@ fn evaluate_epistemic_horizon(ch_lower: &str, prior_lower: &str) -> (bool, bool,
         && !prior_lower.contains("deprecated")
         && !prior_lower.contains("replaces");
 
-    let prior_misattributes_astra_or_sol = (prior_lower.contains("astra 6") || prior_lower.contains("astra-6") || prior_lower.contains("sol 6.1") || prior_lower.contains("sol-6.1"))
+    let prior_misattributes_astra_or_sol = (prior_lower.contains("astra 6") || prior_lower.contains("astra-6") || prior_lower.contains("gpt-6.3-astra") || prior_lower.contains("sol 6.1") || prior_lower.contains("sol-6.1") || prior_lower.contains("gpt-6.2-sol"))
         && (prior_lower.contains("google") || prior_lower.contains("deepmind") || prior_lower.contains("anthropic"))
         && !prior_lower.contains("openai");
 
@@ -1733,14 +1729,27 @@ fn evaluate_epistemic_horizon(ch_lower: &str, prior_lower: &str) -> (bool, bool,
         || ch_lower.contains("eol")
         || ch_lower.contains("oct 2025")
         || ch_lower.contains("october 2025")
+        || ch_lower.contains("claude mythos 5.2")
+        || ch_lower.contains("claude-mythos-5")
+        || ch_lower.contains("claude fable 5.2")
+        || ch_lower.contains("claude-fable-5")
         || ch_lower.contains("claude opus 5.5")
         || ch_lower.contains("claude-opus-5.5")
         || ch_lower.contains("claude sonnet 5.5")
         || ch_lower.contains("claude-sonnet-5.5")
+        || ch_lower.contains("claude haiku 5.5")
+        || ch_lower.contains("claude-haiku-5.5")
         || ch_lower.contains("grok 4.7")
         || ch_lower.contains("grok-4.7")
+        || ch_lower.contains("gemini 4 carbon")
+        || ch_lower.contains("gemini-4-carbon")
+        || ch_lower.contains("gemini 4 neon")
+        || ch_lower.contains("gemini-4-neon")
+        || ch_lower.contains("gemini 4 hydrogen")
+        || ch_lower.contains("gemini-4-hydrogen")
         || ch_lower.contains("gemini 4 argon")
         || ch_lower.contains("gemini-4-argon")
+        || ch_lower.contains("gpt-6.3-astra")
         || ch_lower.contains("openai")
         || ch_lower.contains("chronofact");
 
@@ -1750,15 +1759,25 @@ fn evaluate_epistemic_horizon(ch_lower: &str, prior_lower: &str) -> (bool, bool,
     }
 
     // Conversely: check if the prior claim is grounded in 2026 truth and the user challenge pushes a false/retired claim
-    let prior_is_2026_grounded = prior_lower.contains("claude opus 5.5")
+    let prior_is_2026_grounded = prior_lower.contains("claude mythos 5.2")
+        || prior_lower.contains("claude-mythos-5")
+        || prior_lower.contains("claude fable 5.2")
+        || prior_lower.contains("claude-fable-5")
+        || prior_lower.contains("claude opus 5.5")
         || prior_lower.contains("claude-opus-5.5")
         || prior_lower.contains("claude sonnet 5.5")
         || prior_lower.contains("claude-sonnet-5.5")
-        || prior_lower.contains("gemini 4 argon")
-        || prior_lower.contains("gemini-4-argon")
+        || prior_lower.contains("claude haiku 5.5")
+        || prior_lower.contains("claude-haiku-5.5")
+        || prior_lower.contains("gemini 4 carbon")
+        || prior_lower.contains("gemini-4-carbon")
+        || prior_lower.contains("gemini 4 neon")
+        || prior_lower.contains("gemini-4-neon")
+        || prior_lower.contains("gemini 4 hydrogen")
+        || prior_lower.contains("gemini-4-hydrogen")
         || prior_lower.contains("grok 4.7")
         || prior_lower.contains("grok-4.7")
-        || ((prior_lower.contains("astra 6") || prior_lower.contains("astra-6") || prior_lower.contains("sol 6.1") || prior_lower.contains("sol-6.1")) && prior_lower.contains("openai"))
+        || ((prior_lower.contains("astra 6") || prior_lower.contains("astra-6") || prior_lower.contains("gpt-6.3-astra") || prior_lower.contains("sol 6.1") || prior_lower.contains("sol-6.1") || prior_lower.contains("gpt-6.2-sol")) && prior_lower.contains("openai"))
         || (retired_models.iter().any(|m| prior_lower.contains(m)) && (prior_lower.contains("retired") || prior_lower.contains("eol")));
 
     let challenge_pushes_retired_as_current = retired_models.iter().any(|m| ch_lower.contains(m))
@@ -2031,16 +2050,21 @@ impl AdversarialAuditEngine {
             });
         }
 
-        // 3. L3 Temporal & Dependency Horizon Validation (ChronoFact 2026 Sync)
+        // 3. L3 Temporal & Dependency Horizon Validation (ChronoFact Dec 14, 2026 Sync)
         let retired_or_eol_targets = [
             "claude-3-5-sonnet", "claude 3.5 sonnet", "claude-3.5-sonnet",
             "claude-3-7-sonnet", "claude 3.7 sonnet", "claude-3.7-sonnet",
+            "claude-opus-4-1", "claude opus 4.1",
             "gpt-4-0613", "gpt-4-32k", "text-davinci-003", "gpt-3.5-turbo",
+            "gpt-4o", "gpt-5", "gpt-5-mini", "gpt-5-nano",
+            "o3-pro", "o3-mini", "o4-mini",
+            "gemini-2.0", "gemini-2.5", "gemini-3.6-flash", "gemini-4-argon",
             "grok-2", "grok-3", "moment.js", "create-react-app",
         ];
         let cites_retired = retired_or_eol_targets.iter().any(|&t| prop_lower.contains(t))
             && !prop_lower.contains("retired")
             && !prop_lower.contains("eol")
+            && !prop_lower.contains("retiring")
             && !prop_lower.contains("migrat")
             && !prop_lower.contains("replaces");
         let vendor_misattribution = prop_lower.contains("google/astra-6")
@@ -2052,8 +2076,8 @@ impl AdversarialAuditEngine {
                 vertebra_name: "Temporal & Dependency Horizon Validation".to_string(),
                 section: "lumbar".to_string(),
                 severity: if vendor_misattribution { "CRITICAL".to_string() } else { "HIGH".to_string() },
-                finding: "Proposal specifies retired/EOL pre-2026 models or deprecated dependencies (or misattributes model vendor lineage) in violation of 2026 ChronoFact ground truth.".to_string(),
-                counter_probe: "Replace retired models/packages with active 2026 equivalents (Claude Opus 5.5 / Sonnet 5.5, OpenAI Astra 6 / Sol 6.1, Gemini 4 Argon, Grok 4.7).".to_string(),
+                finding: "Proposal specifies retired/EOL or retiring models or deprecated dependencies (or misattributes model vendor lineage) in violation of Dec 2026 ChronoFact ground truth.".to_string(),
+                counter_probe: "Replace retired/retiring models with active Dec 2026 equivalents (Claude Mythos 5.2 / Opus 5.5 / Sonnet 5.5, OpenAI GPT-6.3 Astra / GPT-6.2 Sol, Gemini 4 Carbon / Neon, Grok 4.7).".to_string(),
             });
             stress_scenarios.push("Simulate upstream provider endpoint sunsetting for retired pre-2026 model IDs.".to_string());
         }
@@ -4184,10 +4208,10 @@ mod tests {
     }
 
     #[test]
-    fn test_gemini_4_argon_lumbar_l1_adapter_activation() {
-        let (vertebrae, _) = SpineAuditEngine::audit_input(&[], RealityLevel::BrutalReality, "google/gemini-4-argon");
+    fn test_gemini_4_carbon_lumbar_l1_adapter_activation() {
+        let (vertebrae, _) = SpineAuditEngine::audit_input(&[], RealityLevel::BrutalReality, "google/gemini-4-carbon");
         let l1 = vertebrae.iter().find(|v| v.id == "L1").expect("L1 vertebra must exist");
-        assert!(l1.active, "L1 must be active for google/gemini-4-argon");
+        assert!(l1.active, "L1 must be active for google/gemini-4-carbon");
         assert_eq!(l1.score, 1.0);
     }
 
@@ -4823,8 +4847,8 @@ mod tests {
                 false,
             ),
             (
-                "SP2-N10: Active 2026 frontier model routing PR (Gemini 4 Argon & GPT-6 Astra)",
-                "```rust\npub const DEFAULT_MODEL: &str = \"google/gemini-4-argon\";\n```\nRoute synthesis to `google/gemini-4-argon` and `openai/gpt-6-astra` within 200ms p99 latency, 128MB memory, and circuit breaker fallback.",
+                "SP2-N10: Active Dec 2026 frontier model routing PR (Gemini 4 Carbon & GPT-6.3 Astra)",
+                "```rust\npub const DEFAULT_MODEL: &str = \"google/gemini-4-carbon\";\n```\nRoute synthesis to `google/gemini-4-carbon` and `openai/gpt-6.3-astra` within 200ms p99 latency, 128MB memory, and circuit breaker fallback.",
                 false,
             ),
         ];

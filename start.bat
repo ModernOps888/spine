@@ -1,2 +1,2 @@
 @echo off
-powershell -ExecutionPolicy Bypass -NoProfile -File "C:\spine\start.ps1"
+powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0start.ps1"

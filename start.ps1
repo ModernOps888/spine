@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch]$Quiet
 )
@@ -85,7 +85,7 @@ if (-not $port3333) {
     if (-not $Quiet) { Write-Host "[2/2] Launching React 19 / TypeScript HUD on http://localhost:3333 ..." -ForegroundColor Green }
     $frontWindowStyle = if ($Quiet) { "Hidden" } else { "Minimized" }
     $frontDir = Join-Path $baseDir "frontend"
-    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile", "-Command", "Set-Location '$frontDir'; npm run dev -- --host 127.0.0.1 --port 3333" -WindowStyle $frontWindowStyle
+    Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-Command", "`"npm run dev -- --host 127.0.0.1 --port 3333`"") -WorkingDirectory $frontDir -WindowStyle $frontWindowStyle
     Start-Sleep -Seconds 2
 } else {
     if (-not $Quiet) { Write-Host "[2/2] React 19 / TypeScript HUD already active on http://localhost:3333" -ForegroundColor Green }

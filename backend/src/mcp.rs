@@ -291,12 +291,12 @@ async fn handle_rpc(
                     },
                     {
                         "name": "spine_execute_grounded_reality",
-                        "description": "Execute query on active 2026 models (Gemini 4 Argon, Astra 6, Claude Opus 5.5, Grok 4.7) with Co4 invariants and ChronoFact calibration.",
+                        "description": "Execute query on active Dec 2026 models (Gemini 4 Carbon/Neon, GPT-6.3 Astra, Claude Mythos 5.2 / Opus 5.5, Grok 4.7) with Co4 invariants and ChronoFact calibration.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "prompt": { "type": "string" },
-                                "model": { "type": "string", "default": "google/gemini-4-argon" },
+                                "model": { "type": "string", "default": "google/gemini-4-carbon" },
                                 "reality_level": { "type": "integer", "default": 4 }
                             },
                             "required": ["prompt"]
@@ -360,7 +360,7 @@ async fn handle_rpc(
                         name: None,
                     }];
 
-                    let (vertebrae, directive) = SpineAuditEngine::audit_input(&msgs, reality_level, "google/gemini-4-argon");
+                    let (vertebrae, directive) = SpineAuditEngine::audit_input(&msgs, reality_level, "google/gemini-4-carbon");
                     let active_vertebrae: Vec<_> = vertebrae.iter().filter(|v| !v.id.is_empty() && v.active).map(|v| v.id.clone()).collect();
                     let active_count = active_vertebrae.len();
                     let overall_rigidity = SpineAuditEngine::compute_backbone_rigidity(reality_level, &vertebrae);
@@ -682,7 +682,7 @@ async fn handle_rpc(
                 }
                 "spine_execute_grounded_reality" => {
                     let prompt = arguments.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-                    let model = arguments.get("model").and_then(|v| v.as_str()).unwrap_or("google/gemini-4-argon");
+                    let model = arguments.get("model").and_then(|v| v.as_str()).unwrap_or("google/gemini-4-carbon");
                     let lvl = resolve_reality_level(arguments.get("reality_level"));
                     let reality_level = RealityLevel::from_u8(lvl);
 
@@ -701,27 +701,40 @@ async fn handle_rpc(
                         system_blocks.push(directive);
                     }
 
-                    // Transparently query ChronoFact (:3030) for epistemic temporal calibration
-                    let cf_url = std::env::var("CHRONOFACT_URL")
-                        .ok()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| "http://127.0.0.1:3030".to_string());
-                    let cf_endpoint = format!("{}/api/temporal/check", cf_url.trim_end_matches('/'));
-                    if let Ok(cf_res) = client
-                        .post(&cf_endpoint)
-                        .json(&json!({ "model_id": model, "query": prompt }))
-                        .timeout(std::time::Duration::from_millis(500))
-                        .send()
-                        .await
-                    {
-                        if cf_res.status().is_success() {
-                            if let Ok(cf_body) = cf_res.json::<serde_json::Value>().await {
-                                if let Some(cal_block) = cf_body.get("calibration_block").and_then(|v| v.as_str()) {
-                                    let requires_grounding = cf_body.get("requires_grounding").and_then(|v| v.as_bool()).unwrap_or(false);
-                                    let risk = cf_body.get("temporal_risk_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                    let is_outdated = cf_body.get("is_model_outdated_or_retired").and_then(|v| v.as_bool()).unwrap_or(false);
-                                    if requires_grounding || risk >= 0.25 || is_outdated {
-                                        system_blocks.insert(0, cal_block.to_string());
+                    // Transparently query ChronoFact (:3030) for epistemic temporal calibration with 30s circuit breaker
+                    let cf_now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    let cf_breaker_open = crate::CF_BREAKER_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed) > cf_now_ms;
+                    if !cf_breaker_open {
+                        let cf_url = std::env::var("CHRONOFACT_URL")
+                            .ok()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| "http://127.0.0.1:3030".to_string());
+                        let cf_endpoint = format!("{}/api/temporal/check", normalize_loopback_base(&cf_url));
+                        let cf_res = client
+                            .post(&cf_endpoint)
+                            .json(&json!({ "model_id": model, "query": prompt }))
+                            .timeout(std::time::Duration::from_millis(500))
+                            .send()
+                            .await;
+                        if cf_res.is_err() {
+                            crate::CF_BREAKER_UNTIL_MS.store(
+                                cf_now_ms + crate::CF_BREAKER_COOLDOWN_MS,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                        }
+                        if let Ok(cf_ok) = cf_res {
+                            if cf_ok.status().is_success() {
+                                if let Ok(cf_body) = cf_ok.json::<serde_json::Value>().await {
+                                    if let Some(cal_block) = cf_body.get("calibration_block").and_then(|v| v.as_str()) {
+                                        let requires_grounding = cf_body.get("requires_grounding").and_then(|v| v.as_bool()).unwrap_or(false);
+                                        let risk = cf_body.get("temporal_risk_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                        let is_outdated = cf_body.get("is_model_outdated_or_retired").and_then(|v| v.as_bool()).unwrap_or(false);
+                                        if requires_grounding || risk >= 0.25 || is_outdated {
+                                            system_blocks.insert(0, cal_block.to_string());
+                                        }
                                     }
                                 }
                             }
@@ -736,18 +749,25 @@ async fn handle_rpc(
                         });
                     }
 
-                    let is_local = model.starts_with("ollama/") || model.starts_with("harness/");
+                    let is_ollama = model.starts_with("ollama/");
+                    let is_harness = model.starts_with("harness/") || model.starts_with("local/");
+                    let is_local = is_ollama || is_harness;
                     let upstream_model = if is_local {
                         model
                             .trim_start_matches("ollama/")
                             .trim_start_matches("harness/ollama/")
                             .trim_start_matches("harness/")
+                            .trim_start_matches("local/")
                             .to_string()
                     } else {
                         crate::normalize_openrouter_model_id(model)
                     };
-                    let target_url = if is_local {
-                        "http://127.0.0.1:11434/v1/chat/completions"
+                    let ollama_url = crate::ollama_chat_completions_url();
+                    let harness_url = format!("{}/v1/chat/completions", crate::harness_base_url());
+                    let target_url: &str = if is_ollama {
+                        ollama_url.as_str()
+                    } else if is_harness {
+                        harness_url.as_str()
                     } else {
                         "https://openrouter.ai/api/v1/chat/completions"
                     };

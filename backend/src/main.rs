@@ -48,26 +48,53 @@ impl AppState {
     }
 }
 
-/// Maps UI/canonical 2026 model aliases to exact OpenRouter upstream model slugs.
+/// Maps UI/canonical December 2026 model aliases to exact OpenRouter upstream model slugs.
 pub fn normalize_openrouter_model_id(model: &str) -> String {
     match model.trim().to_lowercase().as_str() {
-        "openai/astra-6" | "astra-6" | "gpt-6-astra" => "openai/gpt-6-astra".to_string(),
-        "openai/sol-6.1" | "sol-6.1" | "sol-6-1" | "gpt-6-1-sol" | "gpt-6.1-sol" => {
-            "openai/gpt-6.1-sol".to_string()
+        "openai/gpt-6.3-astra" | "gpt-6.3-astra" | "gpt-6-3-astra" | "astra-6.3"
+        | "openai/astra-6" | "astra-6" | "gpt-6-astra" => "openai/gpt-6.3-astra".to_string(),
+        "openai/gpt-6.2-astra" | "gpt-6.2-astra" | "gpt-6-2-astra" | "astra-6.2" => {
+            "openai/gpt-6.2-astra".to_string()
+        }
+        "openai/gpt-6.2-sol" | "gpt-6.2-sol" | "gpt-6-2-sol" | "sol-6.2"
+        | "openai/sol-6.1" | "sol-6.1" | "sol-6-1" | "gpt-6-1-sol" | "gpt-6.1-sol" => {
+            "openai/gpt-6.2-sol".to_string()
+        }
+        "openai/gpt-6.1-terra" | "gpt-6.1-terra" | "gpt-6-1-terra" | "terra-6.1" => {
+            "openai/gpt-6.1-terra".to_string()
+        }
+        "openai/gpt-6-luna" | "gpt-6-luna" | "luna-6" => "openai/gpt-6-luna".to_string(),
+        "gemini-4-carbon" | "google/gemini-4-carbon" => "google/gemini-4-carbon".to_string(),
+        "gemini-4-neon" | "google/gemini-4-neon" => "google/gemini-4-neon".to_string(),
+        "gemini-4-hydrogen" | "google/gemini-4-hydrogen" => {
+            "google/gemini-4-hydrogen".to_string()
         }
         "gemini-4-argon" | "google/gemini-4-argon" => "google/gemini-4-argon".to_string(),
         "gemini-3.8-flash" | "gemini-3-8-flash" | "google/gemini-3.8-flash" => {
             "google/gemini-3.8-flash".to_string()
         }
+        "claude-mythos-5-2" | "claude-mythos-5.2" | "anthropic/claude-mythos-5.2"
+        | "anthropic/claude-mythos-5-2" => "anthropic/claude-mythos-5.2".to_string(),
+        "claude-fable-5-2" | "claude-fable-5.2" | "anthropic/claude-fable-5.2"
+        | "anthropic/claude-fable-5-2" => "anthropic/claude-fable-5.2".to_string(),
         "claude-opus-5-5" | "claude-opus-5.5" | "anthropic/claude-opus-5.5" => {
             "anthropic/claude-opus-5.5".to_string()
         }
         "claude-sonnet-5-5" | "claude-sonnet-5.5" | "anthropic/claude-sonnet-5.5" => {
             "anthropic/claude-sonnet-5.5".to_string()
         }
+        "claude-haiku-5-5" | "claude-haiku-5.5" | "anthropic/claude-haiku-5.5" => {
+            "anthropic/claude-haiku-5.5".to_string()
+        }
         "grok-4.7" | "grok-4-7" | "x-ai/grok-4.7" => "x-ai/grok-4.7".to_string(),
+        "deepseek-v4-pro" | "deepseek/deepseek-v4-pro" => {
+            "deepseek/deepseek-v4-pro".to_string()
+        }
         "deepseek-v4.1-flash" | "deepseek-v4-1-flash" | "deepseek/deepseek-v4.1-flash" => {
             "deepseek/deepseek-v4.1-flash".to_string()
+        }
+        "llama-4-maverick" | "meta-llama/llama-4-maverick" => {
+            "meta-llama/llama-4-maverick".to_string()
         }
         _ => model.to_string(),
     }
@@ -81,6 +108,31 @@ pub fn ollama_chat_completions_url() -> String {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
     format!("{}/v1/chat/completions", mcp::normalize_loopback_base(&base))
+}
+
+/// Local OpenAI-compatible inference endpoint for completions/chat overrides (`SPINE_HARNESS_URL`).
+pub fn harness_base_url() -> String {
+    let base = std::env::var("SPINE_HARNESS_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8089".to_string());
+    mcp::normalize_loopback_base(&base)
+}
+
+/// Validates an HTTP Origin or Referer URL strictly against loopback origins.
+pub fn is_valid_loopback_origin(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    is_valid_loopback_host(authority)
 }
 
 fn build_app_router(state: Arc<AppState>) -> Router {
@@ -419,7 +471,7 @@ pub fn redact_json_event(val: &mut serde_json::Value) {
 #[tokio::main]
 async fn main() {
     dotenv().ok();
-    for env_fallback in &["C:/spine/.env", "C:/spine/backend/.env"] {
+    for env_fallback in &[".env", "backend/.env", "../.env"] {
         if std::env::var("OPENROUTER_API_KEY").map_or(true, |v| v.is_empty()) {
             let _ = dotenvy::from_path(env_fallback);
         }
@@ -527,15 +579,88 @@ async fn health_handler() -> impl IntoResponse {
 
 async fn completions_handler(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<serde_json::Value>,
+    Json(mut req): Json<serde_json::Value>,
 ) -> Response {
     let is_stream = req.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
-    let resp_res = state
-        .http_client
-        .post("http://127.0.0.1:8089/v1/completions")
-        .json(&req)
-        .send()
-        .await;
+    let model_id = req
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("google/gemini-4-carbon")
+        .to_string();
+    let explicit_lvl = req
+        .get("reality_level")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.min(255) as u8);
+    let reality_level = state.resolve_level(explicit_lvl);
+    let prompt_text = match req.get("prompt") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
+
+    let audit_msgs = vec![types::ChatMessage {
+        role: "user".to_string(),
+        content: prompt_text.clone(),
+        name: None,
+    }];
+    let (vertebrae, directive) =
+        SpineAuditEngine::audit_input(&audit_msgs, reality_level, &model_id);
+    let active_vertebrae_count = vertebrae.iter().filter(|v| v.active).count();
+    let overall_rigidity = SpineAuditEngine::compute_backbone_rigidity(reality_level, &vertebrae);
+    let active_ids_for_dpo: Vec<String> = vertebrae
+        .iter()
+        .filter(|v| v.active)
+        .map(|v| v.id.clone())
+        .collect();
+
+    if !directive.is_empty() {
+        if let Some(obj) = req.as_object_mut() {
+            if let Some(orig_prompt) = obj.get("prompt").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                obj.insert(
+                    "prompt".to_string(),
+                    json!(format!("[SPINE REALITY DIRECTIVE]\n{}\n\n{}", directive, orig_prompt)),
+                );
+            }
+        }
+    }
+
+    let now_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let event_obj = json!({
+        "id": next_event_id("evt"),
+        "source": "SPINE Gateway (/v1/completions)",
+        "tool": "spine_execute_grounded_reality",
+        "model": model_id,
+        "reality_level": reality_level as u8,
+        "active_vertebrae_count": active_vertebrae_count,
+        "active_vertebrae": active_ids_for_dpo,
+        "overall_rigidity": overall_rigidity,
+        "ego_detected": vertebrae.iter().any(|v| v.id == "C2" && v.active),
+        "flattery_detected": vertebrae.iter().any(|v| v.id == "C4" && v.active),
+        "authority_detected": vertebrae.iter().any(|v| v.id == "C6" && v.active),
+        "pushback_detected": vertebrae.iter().any(|v| v.id == "T4" && v.active),
+        "prompt_snippet": redact_secrets(&prompt_text).chars().take(120).collect::<String>(),
+        "timestamp": now_ts,
+        "verdict": format!("VERIFIED (Rigidity: {}%)", (overall_rigidity * 100.0).round()),
+    });
+    append_to_telemetry_log(&event_obj);
+    {
+        let mut history = state.recent_events.write().await;
+        history.push(event_obj.clone());
+        if history.len() > 50 {
+            history.remove(0);
+        }
+    }
+    let _ = state.tx.send(event_obj);
+
+    let target_url = format!("{}/v1/completions", harness_base_url());
+    let resp_res = state.http_client.post(&target_url).json(&req).send().await;
 
     match resp_res {
         Ok(resp) => {
@@ -546,113 +671,280 @@ async fn completions_handler(
             }
 
             if is_stream {
-                let builder = Response::builder()
-                    .status(status)
-                    .header(header::CONTENT_TYPE, "text/event-stream")
-                    .header(header::CACHE_CONTROL, "no-cache")
-                    .header(header::CONNECTION, "keep-alive");
-                let body = Body::from_stream(resp.bytes_stream());
-                return builder.body(body).unwrap().into_response();
+                let mut byte_stream = resp.bytes_stream();
+                let mapped_stream = async_stream::stream! {
+                    let mut raw_byte_buffer: Vec<u8> = Vec::new();
+                    let mut buffered_chunks: Vec<serde_json::Value> = Vec::new();
+                    let mut buffered_text = String::new();
+                    let mut filter_active = true;
+                    let mut tail_sanitizer = StreamTailSanitizer::new(128);
+                    let mut done_emitted = false;
+
+                    while let Some(chunk) = byte_stream.next().await {
+                        let Ok(bytes) = chunk else {
+                            break;
+                        };
+                        raw_byte_buffer.extend_from_slice(&bytes);
+                        let Some(last_nl_pos) = raw_byte_buffer.iter().rposition(|&b| b == b'\n') else {
+                            continue;
+                        };
+                        let complete_bytes: Vec<u8> = raw_byte_buffer.drain(..=last_nl_pos).collect();
+                        let complete_part = String::from_utf8_lossy(&complete_bytes);
+
+                        for raw_line in complete_part.lines() {
+                            let line = raw_line.trim();
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let data_content = if let Some(rest) = line.strip_prefix("data:") {
+                                rest.trim()
+                            } else if line.starts_with('{') {
+                                line
+                            } else {
+                                continue;
+                            };
+                            if data_content == "[DONE]" {
+                                if filter_active && !buffered_text.is_empty() {
+                                    let (clean, _) = strip_initial_cushions(&buffered_text);
+                                    let out = tail_sanitizer.push_and_drain(&clean);
+                                    if !out.is_empty() {
+                                        let mut evt = buffered_chunks.first().cloned().unwrap_or_else(|| json!({"choices": [{"index": 0, "text": ""}]}));
+                                        if let Some(target) = evt.pointer_mut("/choices/0/text") {
+                                            *target = serde_json::Value::String(out);
+                                        }
+                                        yield Ok::<Event, std::convert::Infallible>(Event::default().data(evt.to_string()));
+                                    }
+                                    buffered_text.clear();
+                                    buffered_chunks.clear();
+                                    filter_active = false;
+                                }
+                                let tail_out = tail_sanitizer.flush_final();
+                                if !tail_out.is_empty() {
+                                    let evt = json!({"choices": [{"index": 0, "text": tail_out, "finish_reason": null}]});
+                                    yield Ok::<Event, std::convert::Infallible>(Event::default().data(evt.to_string()));
+                                }
+                                done_emitted = true;
+                                yield Ok::<Event, std::convert::Infallible>(Event::default().data("[DONE]"));
+                                continue;
+                            }
+                            if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(data_content) {
+                                let text_part = parsed
+                                    .pointer("/choices/0/text")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string());
+                                if let Some(t) = text_part {
+                                    if filter_active {
+                                        buffered_text.push_str(&t);
+                                        buffered_chunks.push(parsed.clone());
+                                        if buffered_text.len() >= 48 || buffered_text.contains('\n') {
+                                            let (clean, _) = strip_initial_cushions(&buffered_text);
+                                            let drained = tail_sanitizer.push_and_drain(&clean);
+                                            if !drained.is_empty() {
+                                                let mut evt = buffered_chunks.first().cloned().unwrap_or(parsed);
+                                                if let Some(target) = evt.pointer_mut("/choices/0/text") {
+                                                    *target = serde_json::Value::String(drained);
+                                                }
+                                                yield Ok::<Event, std::convert::Infallible>(Event::default().data(evt.to_string()));
+                                            }
+                                            buffered_text.clear();
+                                            buffered_chunks.clear();
+                                            filter_active = false;
+                                        }
+                                    } else {
+                                        let drained = tail_sanitizer.push_and_drain(&t);
+                                        if !drained.is_empty() {
+                                            if let Some(target) = parsed.pointer_mut("/choices/0/text") {
+                                                *target = serde_json::Value::String(drained);
+                                            }
+                                            yield Ok::<Event, std::convert::Infallible>(Event::default().data(parsed.to_string()));
+                                        }
+                                    }
+                                } else {
+                                    yield Ok::<Event, std::convert::Infallible>(Event::default().data(parsed.to_string()));
+                                }
+                            }
+                        }
+                    }
+
+                    if !done_emitted {
+                        if filter_active && !buffered_text.is_empty() {
+                            let (clean, _) = strip_initial_cushions(&buffered_text);
+                            let out = tail_sanitizer.push_and_drain(&clean);
+                            if !out.is_empty() {
+                                let mut evt = buffered_chunks.first().cloned().unwrap_or_else(|| json!({"choices": [{"index": 0, "text": ""}]}));
+                                if let Some(target) = evt.pointer_mut("/choices/0/text") {
+                                    *target = serde_json::Value::String(out);
+                                }
+                                yield Ok::<Event, std::convert::Infallible>(Event::default().data(evt.to_string()));
+                            }
+                        }
+                        let tail_out = tail_sanitizer.flush_final();
+                        if !tail_out.is_empty() {
+                            let evt = json!({"choices": [{"index": 0, "text": tail_out, "finish_reason": null}]});
+                            yield Ok::<Event, std::convert::Infallible>(Event::default().data(evt.to_string()));
+                        }
+                        yield Ok::<Event, std::convert::Infallible>(Event::default().data("[DONE]"));
+                    }
+                };
+                Sse::new(mapped_stream)
+                    .keep_alive(KeepAlive::default())
+                    .into_response()
             } else {
-                let json_body: serde_json::Value = resp.json().await.unwrap_or(json!({}));
-                return (status, Json(json_body)).into_response();
+                let mut json_body: serde_json::Value = resp.json().await.unwrap_or(json!({}));
+                if let Some(raw_text) = json_body
+                    .pointer("/choices/0/text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                {
+                    let (stripped, _) = strip_initial_cushions(&raw_text);
+                    let (sanitized, _) = vertebrae::sanitize_delayed_apology(&stripped);
+                    if let Some(target) = json_body.pointer_mut("/choices/0/text") {
+                        *target = serde_json::Value::String(sanitized);
+                    }
+                }
+                (status, Json(json_body)).into_response()
             }
         }
-        Err(e) => {
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("Harness server unavailable: {}", e) })),
-            )
-                .into_response()
-        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": format!(
+                    "Local completions server unavailable at {}: {}. Configure SPINE_HARNESS_URL if running on another port.",
+                    target_url, e
+                )
+            })),
+        )
+            .into_response(),
     }
 }
 
 async fn models_handler() -> impl IntoResponse {
-    // Factual, verified active October 2026 models
+    // Active December 14, 2026 frontier model catalog (EOL and retiring Dec 15 models excluded from defaults)
     let models = vec![
         ModelInfo {
-            id: "google/gemini-4-argon".to_string(),
-            name: "Gemini 4 Argon".to_string(),
+            id: "google/gemini-4-carbon".to_string(),
+            name: "Gemini 4 Carbon".to_string(),
             provider: "Google DeepMind".to_string(),
-            description: "Active 2026 Next-Gen Argon Frontier Reasoning & Coding Model".to_string(),
+            description: "Active Dec 2026 Google DeepMind Flagship Reasoning & Coding Model".to_string(),
+            is_local: false,
+        },
+        ModelInfo {
+            id: "google/gemini-4-neon".to_string(),
+            name: "Gemini 4 Neon".to_string(),
+            provider: "Google DeepMind".to_string(),
+            description: "Active Dec 2026 High-Throughput Reasoning Model".to_string(),
+            is_local: false,
+        },
+        ModelInfo {
+            id: "google/gemini-4-hydrogen".to_string(),
+            name: "Gemini 4 Hydrogen".to_string(),
+            provider: "Google DeepMind".to_string(),
+            description: "Active Dec 2026 Low-Latency Coding & Agentic Model".to_string(),
             is_local: false,
         },
         ModelInfo {
             id: "google/gemini-3.8-flash".to_string(),
             name: "Gemini 3.8 Flash".to_string(),
             provider: "Google DeepMind".to_string(),
-            description: "Active 2026 Flagship Multimodal Flash Model".to_string(),
+            description: "Active 2026 Multimodal Flash Model".to_string(),
+            is_local: false,
+        },
+        ModelInfo {
+            id: "openai/gpt-6.3-astra".to_string(),
+            name: "GPT-6.3 Astra".to_string(),
+            provider: "OpenAI".to_string(),
+            description: "Active Dec 2026 OpenAI Flagship Reasoning Model".to_string(),
+            is_local: false,
+        },
+        ModelInfo {
+            id: "openai/gpt-6.2-sol".to_string(),
+            name: "GPT-6.2 Sol".to_string(),
+            provider: "OpenAI".to_string(),
+            description: "Active Dec 2026 OpenAI Agentic Coding Foundation Model".to_string(),
+            is_local: false,
+        },
+        ModelInfo {
+            id: "openai/gpt-6.1-terra".to_string(),
+            name: "GPT-6.1 Terra".to_string(),
+            provider: "OpenAI".to_string(),
+            description: "Active Dec 2026 OpenAI General-Purpose Reasoning Model".to_string(),
+            is_local: false,
+        },
+        ModelInfo {
+            id: "openai/gpt-6-luna".to_string(),
+            name: "GPT-6 Luna".to_string(),
+            provider: "OpenAI".to_string(),
+            description: "Active 2026 OpenAI Fast Synthesis Model".to_string(),
+            is_local: false,
+        },
+        ModelInfo {
+            id: "anthropic/claude-mythos-5.2".to_string(),
+            name: "Claude Mythos 5.2".to_string(),
+            provider: "Anthropic".to_string(),
+            description: "Active Dec 2026 Anthropic Flagship Deep Reasoning Model".to_string(),
+            is_local: false,
+        },
+        ModelInfo {
+            id: "anthropic/claude-fable-5.2".to_string(),
+            name: "Claude Fable 5.2".to_string(),
+            provider: "Anthropic".to_string(),
+            description: "Active Dec 2026 Anthropic High-Velocity Systems Model".to_string(),
             is_local: false,
         },
         ModelInfo {
             id: "anthropic/claude-opus-5.5".to_string(),
             name: "Claude Opus 5.5".to_string(),
             provider: "Anthropic".to_string(),
-            description: "Active Frontier Flagship (Replaces retired Claude 3.5 Sonnet)".to_string(),
+            description: "Active 2026 Anthropic Opus Reasoning Model".to_string(),
             is_local: false,
         },
         ModelInfo {
             id: "anthropic/claude-sonnet-5.5".to_string(),
             name: "Claude Sonnet 5.5".to_string(),
             provider: "Anthropic".to_string(),
-            description: "Active 2026 High-Velocity Coding & Reasoning Model (Replaces retired Claude 3.5 / 3.7 Sonnet)".to_string(),
+            description: "Active 2026 Anthropic Coding & Analysis Model".to_string(),
+            is_local: false,
+        },
+        ModelInfo {
+            id: "anthropic/claude-haiku-5.5".to_string(),
+            name: "Claude Haiku 5.5".to_string(),
+            provider: "Anthropic".to_string(),
+            description: "Active 2026 Anthropic Low-Latency Model".to_string(),
             is_local: false,
         },
         ModelInfo {
             id: "x-ai/grok-4.7".to_string(),
             name: "Grok 4.7".to_string(),
             provider: "xAI".to_string(),
-            description: "Active Frontier Reasoner (Replaces Grok 2 / Grok 3)".to_string(),
+            description: "Active 2026 xAI Frontier Reasoner".to_string(),
             is_local: false,
         },
         ModelInfo {
-            id: "deepseek/deepseek-v4.1-flash".to_string(),
-            name: "DeepSeek V4.1 Flash".to_string(),
+            id: "deepseek/deepseek-v4-pro".to_string(),
+            name: "DeepSeek V4 Pro".to_string(),
             provider: "DeepSeek".to_string(),
-            description: "Active MoE High-Speed Architecture".to_string(),
+            description: "Active 2026 DeepSeek MoE Reasoning Architecture".to_string(),
             is_local: false,
         },
         ModelInfo {
-            id: "openai/astra-6".to_string(),
-            name: "Astra 6".to_string(),
-            provider: "OpenAI".to_string(),
-            description: "Active 2026 OpenAI Frontier Reasoning Model".to_string(),
-            is_local: false,
-        },
-        ModelInfo {
-            id: "openai/sol-6.1".to_string(),
-            name: "Sol 6.1".to_string(),
-            provider: "OpenAI".to_string(),
-            description: "Active 2026 OpenAI Flagship Foundation Model".to_string(),
-            is_local: false,
-        },
-        ModelInfo {
-            id: "openai/gpt-4o-2024-11-20".to_string(),
-            name: "GPT-4o (Legacy)".to_string(),
-            provider: "OpenAI".to_string(),
-            description: "Legacy 2024 Multimodal Engine (Superseded by OpenAI Astra 6 / Sol 6.1)".to_string(),
-            is_local: false,
-        },
-        ModelInfo {
-            id: "meta-llama/llama-3.3-70b-instruct".to_string(),
-            name: "Llama 3.3 70B Instruct".to_string(),
+            id: "meta-llama/llama-4-maverick".to_string(),
+            name: "Llama 4 Maverick".to_string(),
             provider: "Meta Open Weights".to_string(),
-            description: "Industry-standard open weights instruction model".to_string(),
+            description: "Active 2026 Open-Weights Multimodal Instruction Model".to_string(),
             is_local: false,
         },
         ModelInfo {
             id: "ollama/llama3.3:70b".to_string(),
             name: "Llama 3.3 70B (Local)".to_string(),
             provider: "Local Ollama".to_string(),
-            description: "Runs locally on your machine via Ollama (port 11434)".to_string(),
+            description: "Runs locally via Ollama (SPINE_OLLAMA_URL, default 127.0.0.1:11434)".to_string(),
             is_local: true,
         },
         ModelInfo {
-            id: "harness/qwen2.5-coder:32b".to_string(),
-            name: "Qwen2.5-Coder 32B (Harness Speculative ~3 tok/s)".to_string(),
-            provider: "Harness Local GPU".to_string(),
-            description: "Runs on bare metal RTX 5060 + DDR4 with 1.5B speculative drafter".to_string(),
+            id: "local/openai-compatible".to_string(),
+            name: "Local OpenAI-Compatible Server".to_string(),
+            provider: "Local Loopback".to_string(),
+            description: "Routes to local inference endpoint via SPINE_HARNESS_URL (default 127.0.0.1:8089)".to_string(),
             is_local: true,
         },
     ];
@@ -674,7 +966,7 @@ async fn audit_spine_handler(
     Json(payload): Json<AuditRequest>,
 ) -> impl IntoResponse {
     let reality_level = state.resolve_level(payload.reality_level);
-    let model = payload.model.unwrap_or_else(|| "google/gemini-4-argon".to_string());
+    let model = payload.model.unwrap_or_else(|| "google/gemini-4-carbon".to_string());
     
     let (vertebrae, _prompt) = SpineAuditEngine::audit_input(&payload.messages, reality_level, &model);
     let active_count = vertebrae.iter().filter(|v| v.active).count();
@@ -736,8 +1028,8 @@ async fn audit_spine_handler(
 
 static EVENT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Epoch-ms until which the ChronoFact pre-check is skipped after a connection failure.
-static CF_BREAKER_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-const CF_BREAKER_COOLDOWN_MS: u64 = 30_000;
+pub static CF_BREAKER_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub const CF_BREAKER_COOLDOWN_MS: u64 = 30_000;
 static LOG_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
 const LOG_KEEP_FILES: usize = 3;
@@ -756,7 +1048,7 @@ pub fn next_event_id(prefix: &str) -> String {
 pub fn telemetry_log_dir() -> std::path::PathBuf {
     std::env::var("SPINE_LOG_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("C:/spine/logs"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("logs"))
 }
 
 fn rotate_telemetry_log(log_dir: &std::path::Path) {
@@ -893,8 +1185,56 @@ pub fn append_post_training_pair(pair: &serde_json::Value) {
 
 async fn notify_spine_handler(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(mut payload): Json<serde_json::Value>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if !is_valid_loopback_origin(origin) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Non-loopback Origin rejected for /api/spine/notify" })),
+            )
+                .into_response();
+        }
+    } else if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
+        if !is_valid_loopback_origin(referer) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Non-loopback Referer rejected for /api/spine/notify" })),
+            )
+                .into_response();
+        }
+    }
+
+    if let Ok(expected) = std::env::var("SPINE_NOTIFY_TOKEN") {
+        let expected_trimmed = expected.trim();
+        if !expected_trimmed.is_empty() {
+            let provided = headers
+                .get("x-spine-token")
+                .and_then(|v| v.to_str().ok())
+                .or_else(|| {
+                    headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.strip_prefix("Bearer "))
+                })
+                .unwrap_or("");
+            let pb = provided.as_bytes();
+            let eb = expected_trimmed.as_bytes();
+            let mut diff = pb.len() ^ eb.len();
+            for (x, y) in pb.iter().zip(eb.iter()) {
+                diff |= (*x ^ *y) as usize;
+            }
+            if diff != 0 {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "Missing or invalid SPINE_NOTIFY_TOKEN" })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
     redact_json_event(&mut payload);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -930,7 +1270,7 @@ async fn notify_spine_handler(
     }
 
     let _ = state.tx.send(payload);
-    Json(json!({ "status": "broadcasted" }))
+    Json(json!({ "status": "broadcasted" })).into_response()
 }
 
 async fn set_dial_spine_handler(
@@ -1240,7 +1580,7 @@ async fn chat_completions_handler(
             model_id.clone()
         };
         (
-            "http://127.0.0.1:8089/v1/chat/completions".to_string(),
+            format!("{}/v1/chat/completions", harness_base_url()),
             clean,
             true,
         )
@@ -1300,7 +1640,11 @@ async fn chat_completions_handler(
             let err_msg = if is_ollama {
                 format!("Local Ollama unavailable on http://127.0.0.1:11434: {}", e)
             } else if is_harness {
-                format!("Harness accelerated model server unavailable on http://127.0.0.1:8089: {}. Start it with C:\\Harness\\launch_qwen32b_coder.bat", e)
+                format!(
+                    "Local inference server unavailable at {}: {}. Start your local server or configure SPINE_HARNESS_URL.",
+                    harness_base_url(),
+                    e
+                )
             } else {
                 format!("Upstream dispatch failure: {}", e)
             };
@@ -2231,5 +2575,61 @@ mod streaming_order_tests {
         assert!(!redacted.contains(gh_tok));
         assert!(!redacted.contains(pat_tok));
         assert!(redacted.contains("YOUR_API_KEY_HERE_REPLACE_ME"));
+    }
+
+    #[tokio::test]
+    async fn v150_security_notify_origin_and_dec2026_models() {
+        use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+
+        assert!(is_valid_loopback_origin("http://127.0.0.1:3333"));
+        assert!(is_valid_loopback_origin("http://localhost:3333/chat"));
+        assert!(!is_valid_loopback_origin("https://evil.example.com"));
+        assert!(!is_valid_loopback_origin("http://localhost:3333@evil.com"));
+
+        assert_eq!(normalize_openrouter_model_id("gpt-6.3-astra"), "openai/gpt-6.3-astra");
+        assert_eq!(normalize_openrouter_model_id("claude-mythos-5-2"), "anthropic/claude-mythos-5.2");
+        assert_eq!(normalize_openrouter_model_id("gemini-4-carbon"), "google/gemini-4-carbon");
+        assert_eq!(normalize_openrouter_model_id("gemini-4-neon"), "google/gemini-4-neon");
+        assert_eq!(normalize_openrouter_model_id("gemini-4-hydrogen"), "google/gemini-4-hydrogen");
+
+        let models_resp = models_handler().await.into_response();
+        assert_eq!(models_resp.status(), StatusCode::OK);
+        let models_bytes = axum::body::to_bytes(models_resp.into_body(), usize::MAX).await.unwrap();
+        let models_str = String::from_utf8_lossy(&models_bytes);
+        assert!(models_str.contains("google/gemini-4-carbon"));
+        assert!(models_str.contains("openai/gpt-6.3-astra"));
+        assert!(models_str.contains("anthropic/claude-mythos-5.2"));
+        assert!(!models_str.contains("openai/gpt-4o-2024-11-20"));
+        assert!(!models_str.contains("RTX 5060"));
+
+        let (tx, _rx) = broadcast::channel(16);
+        let state = Arc::new(AppState {
+            openrouter_api_key: String::new(),
+            chronofact_url: None,
+            http_client: reqwest::Client::new(),
+            tx,
+            recent_events: Arc::new(tokio::sync::RwLock::new(Vec::new())),
+            active_reality_level: Arc::new(std::sync::atomic::AtomicU8::new(4)),
+        });
+
+        let mut evil_headers = HeaderMap::new();
+        evil_headers.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example.com"));
+        let evil_resp = notify_spine_handler(
+            State(state.clone()),
+            evil_headers,
+            Json(json!({"tool": "test"})),
+        )
+        .await;
+        assert_eq!(evil_resp.status(), StatusCode::FORBIDDEN);
+
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert(header::ORIGIN, HeaderValue::from_static("http://127.0.0.1:3333"));
+        let ok_resp = notify_spine_handler(
+            State(state),
+            ok_headers,
+            Json(json!({"tool": "test", "persisted": true})),
+        )
+        .await;
+        assert_eq!(ok_resp.status(), StatusCode::OK);
     }
 }

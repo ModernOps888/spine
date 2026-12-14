@@ -23,7 +23,7 @@ echo "SPINE Gateway running on :8080 (PID: $GATEWAY_PID)"
 # Start Frontend HUD
 if [ -d "$DIR/frontend" ]; then
     cd "$DIR/frontend"
-    npm run dev -- --port 3333 &
+    npm run dev -- --host 127.0.0.1 --port 3333 &
     HUD_PID=$!
     echo "SPINE HUD running on :3333 (PID: $HUD_PID)"
 fi

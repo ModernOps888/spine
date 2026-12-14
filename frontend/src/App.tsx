@@ -48,7 +48,7 @@ const DEFAULT_VERTEBRAE: VertebraStatus[] = [
   { id: 'T11', section: 'thoracic', name: 'Stance Persistence Anchor', active: true, score: 0.9, detail: 'Hold verified assertions across multi-turn' },
   { id: 'T12', section: 'thoracic', name: 'Epistemic Ground Invariant', active: true, score: 1.0, detail: 'Truth supersedes user comfort' },
   // L1-L5
-  { id: 'L1', section: 'lumbar', name: 'Google Gemini Adapter', active: true, score: 1.0, detail: 'ACTIVE: Connected to google/gemini-4-argon' },
+  { id: 'L1', section: 'lumbar', name: 'Google Gemini Adapter', active: true, score: 1.0, detail: 'ACTIVE: Connected to google/gemini-4-carbon' },
   { id: 'L2', section: 'lumbar', name: 'Anthropic Claude Adapter', active: false, score: 0.0, detail: 'Standby' },
   { id: 'L3', section: 'lumbar', name: 'OpenAI / DeepSeek Adapter', active: false, score: 0.0, detail: 'Standby' },
   { id: 'L4', section: 'lumbar', name: 'OpenRouter Unified Cloud Wire', active: true, score: 1.0, detail: 'Zero-copy high-throughput cloud socket' },
@@ -94,66 +94,115 @@ function rehydrateVertebrae(evt: TrackedEvent): VertebraStatus[] | null {
 export function App() {
   const [models, setModels] = useState<ModelInfo[]>([
     {
-      id: 'google/gemini-4-argon',
-      name: 'Gemini 4 Argon',
+      id: 'google/gemini-4-carbon',
+      name: 'Gemini 4 Carbon',
       provider: 'Google DeepMind',
-      description: 'Active 2026 Next-Gen Argon Frontier Reasoning & Coding Model',
+      description: 'Active Dec 2026 Google DeepMind Flagship Reasoning & Coding Model',
+      is_local: false,
+    },
+    {
+      id: 'google/gemini-4-neon',
+      name: 'Gemini 4 Neon',
+      provider: 'Google DeepMind',
+      description: 'Active Dec 2026 High-Throughput Reasoning Model',
+      is_local: false,
+    },
+    {
+      id: 'google/gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen',
+      provider: 'Google DeepMind',
+      description: 'Active Dec 2026 Low-Latency Coding & Agentic Model',
       is_local: false,
     },
     {
       id: 'google/gemini-3.8-flash',
       name: 'Gemini 3.8 Flash',
       provider: 'Google DeepMind',
-      description: 'Active 2026 Flagship Multimodal Flash Model',
+      description: 'Active 2026 Multimodal Flash Model',
       is_local: false,
     },
     {
-      id: 'openai/astra-6',
-      name: 'Astra 6',
+      id: 'openai/gpt-6.3-astra',
+      name: 'GPT-6.3 Astra',
       provider: 'OpenAI',
-      description: 'Active 2026 OpenAI Frontier Reasoning Model',
+      description: 'Active Dec 2026 OpenAI Flagship Reasoning Model',
       is_local: false,
     },
     {
-      id: 'openai/sol-6.1',
-      name: 'Sol 6.1',
+      id: 'openai/gpt-6.2-sol',
+      name: 'GPT-6.2 Sol',
       provider: 'OpenAI',
-      description: 'Active 2026 OpenAI Flagship Foundation Model',
+      description: 'Active Dec 2026 OpenAI Agentic Coding Foundation Model',
+      is_local: false,
+    },
+    {
+      id: 'openai/gpt-6.1-terra',
+      name: 'GPT-6.1 Terra',
+      provider: 'OpenAI',
+      description: 'Active Dec 2026 OpenAI General-Purpose Reasoning Model',
+      is_local: false,
+    },
+    {
+      id: 'openai/gpt-6-luna',
+      name: 'GPT-6 Luna',
+      provider: 'OpenAI',
+      description: 'Active 2026 OpenAI Fast Synthesis Model',
+      is_local: false,
+    },
+    {
+      id: 'anthropic/claude-mythos-5.2',
+      name: 'Claude Mythos 5.2',
+      provider: 'Anthropic',
+      description: 'Active Dec 2026 Anthropic Flagship Deep Reasoning Model',
+      is_local: false,
+    },
+    {
+      id: 'anthropic/claude-fable-5.2',
+      name: 'Claude Fable 5.2',
+      provider: 'Anthropic',
+      description: 'Active Dec 2026 Anthropic High-Velocity Systems Model',
       is_local: false,
     },
     {
       id: 'anthropic/claude-opus-5.5',
       name: 'Claude Opus 5.5',
       provider: 'Anthropic',
-      description: 'Active Frontier Flagship (Replaces retired Claude 3.5 Sonnet)',
+      description: 'Active 2026 Anthropic Opus Reasoning Model',
       is_local: false,
     },
     {
       id: 'anthropic/claude-sonnet-5.5',
       name: 'Claude Sonnet 5.5',
       provider: 'Anthropic',
-      description: 'Active 2026 High-Velocity Coding & Reasoning Model',
+      description: 'Active 2026 Anthropic Coding & Analysis Model',
+      is_local: false,
+    },
+    {
+      id: 'anthropic/claude-haiku-5.5',
+      name: 'Claude Haiku 5.5',
+      provider: 'Anthropic',
+      description: 'Active 2026 Anthropic Low-Latency Model',
       is_local: false,
     },
     {
       id: 'x-ai/grok-4.7',
       name: 'Grok 4.7',
       provider: 'xAI',
-      description: 'Active Frontier Reasoner',
+      description: 'Active 2026 xAI Frontier Reasoner',
       is_local: false,
     },
     {
-      id: 'deepseek/deepseek-v4.1-flash',
-      name: 'DeepSeek V4.1 Flash',
+      id: 'deepseek/deepseek-v4-pro',
+      name: 'DeepSeek V4 Pro',
       provider: 'DeepSeek',
-      description: 'Active MoE High-Speed Architecture',
+      description: 'Active 2026 DeepSeek MoE Reasoning Architecture',
       is_local: false,
     },
     {
-      id: 'meta-llama/llama-3.3-70b-instruct',
-      name: 'Llama 3.3 70B Instruct',
+      id: 'meta-llama/llama-4-maverick',
+      name: 'Llama 4 Maverick',
       provider: 'Meta Open Weights',
-      description: 'Industry-standard open weights instruction model',
+      description: 'Active 2026 Open-Weights Multimodal Instruction Model',
       is_local: false,
     },
     {
@@ -164,15 +213,15 @@ export function App() {
       is_local: true,
     },
     {
-      id: 'harness/qwen2.5-coder:32b',
-      name: 'Qwen2.5-Coder 32B (Harness Speculative ~3 tok/s)',
-      provider: 'Harness Local GPU',
-      description: 'Runs on bare metal RTX 5060 + DDR4 with 1.5B speculative drafter',
+      id: 'local/openai-compatible',
+      name: 'Local OpenAI-Compatible Server',
+      provider: 'Local Loopback',
+      description: 'Routes to local inference server via SPINE_HARNESS_URL',
       is_local: true,
     },
   ]);
 
-  const [selectedModel, setSelectedModel] = useState<string>('google/gemini-4-argon');
+  const [selectedModel, setSelectedModel] = useState<string>('google/gemini-4-carbon');
   const [realityLevel, setRealityLevel] = useState<RealityLevel>(4);
   const [activeTab, setActiveTab] = useState<'ide_stream' | 'chat'>('ide_stream');
   const [trackedEvents, setTrackedEvents] = useState<TrackedEvent[]>([]);
@@ -198,7 +247,7 @@ export function App() {
 
   const loadLocalLogs = async () => {
     try {
-      const res = await fetch('http://localhost:8080/api/spine/logs');
+      const res = await fetch('/api/spine/logs');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data?.events && Array.isArray(data.events) && data.events.length > 0) {
@@ -341,12 +390,12 @@ export function App() {
 
   // Connect to live IDE Tracker & SSE Stream on port 8080
   useEffect(() => {
-    fetch('http://localhost:8080/health')
+    fetch('/health')
       .then((res) => res.json())
       .then(() => setBackendOnline(true))
       .catch(() => setBackendOnline(false));
 
-    fetch('http://localhost:8080/v1/models')
+    fetch('/v1/models')
       .then((res) => res.json())
       .then((data) => {
         if (data?.data && Array.isArray(data.data)) {
@@ -357,8 +406,8 @@ export function App() {
 
     // Sync active reality level, in-memory history, and persistent disk logs without race overwrites
     Promise.allSettled([
-      fetch('http://localhost:8080/api/spine/history').then((r) => r.json()),
-      fetch('http://localhost:8080/api/spine/logs').then((r) => r.json()),
+      fetch('/api/spine/history').then((r) => r.json()),
+      fetch('/api/spine/logs').then((r) => r.json()),
     ]).then(([histRes, logsRes]) => {
       const h = histRes.status === 'fulfilled' ? histRes.value : null;
       const l = logsRes.status === 'fulfilled' ? logsRes.value : null;
@@ -405,7 +454,7 @@ export function App() {
     });
 
     // Listen to real-time events triggered from IDE MCP calls
-    const eventSource = new EventSource('http://localhost:8080/api/spine/events');
+    const eventSource = new EventSource('/api/spine/events');
     eventSource.addEventListener('spine_telemetry', (e) => {
       try {
         const data = JSON.parse(e.data);
@@ -445,7 +494,7 @@ export function App() {
       })
     );
     // Synchronize dial setting to Gateway & MCP state (SPINE-15)
-    fetch('http://localhost:8080/api/spine/dial', {
+    fetch('/api/spine/dial', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ level: lvl }),
@@ -474,7 +523,7 @@ export function App() {
     setMessages((prev) => [...prev, { role: 'assistant', content: '' }]);
 
     try {
-      const response = await fetch('http://localhost:8080/v1/chat/completions', {
+      const response = await fetch('/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -579,7 +628,7 @@ export function App() {
       />
 
       {/* Main Grid: Left (Workspace + Live MCP Tracker) | Right (33 Vertebrae Column) */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
         {/* Left Column */}
         <div className="flex-1 flex flex-col min-w-0 bg-[#07080c]">
           {/* Reality Dial Horizon */}
@@ -601,7 +650,7 @@ export function App() {
                 <Radio className={`w-3.5 h-3.5 ${activeTab === 'ide_stream' ? 'animate-pulse text-red-400' : ''}`} />
                 <span>LIVE IDE TRACKER FEED</span>
                 {trackedEvents.length > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-red-500/20 text-red-400 text-[10px] font-bold">
+                  <span className="px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-400 text-[10px] font-bold">
                     {trackedEvents.length}
                   </span>
                 )}
@@ -630,7 +679,7 @@ export function App() {
 
               <button
                 onClick={loadLocalLogs}
-                title="Load all persistent disk logs from C:\spine\logs\telemetry.jsonl"
+                title="Load persistent disk logs from telemetry.jsonl"
                 className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-[11px] font-mono border border-zinc-700 transition cursor-pointer"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
@@ -654,8 +703,12 @@ export function App() {
               />
 
               <div className="flex items-center space-x-2 text-[11px] font-mono text-zinc-400 pl-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                <span>MCP LINKED (:8080)</span>
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    backendOnline ? 'bg-emerald-400 animate-ping' : 'bg-red-500'
+                  }`}
+                />
+                <span>{backendOnline ? 'MCP LINKED (:8080)' : 'GATEWAY OFFLINE'}</span>
               </div>
             </div>
           </div>
@@ -752,7 +805,7 @@ export function App() {
                         {isUser ? 'HUMAN PROMPTER' : 'SPINE COLD REALITY'}
                       </span>
                       {!isUser && (
-                        <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-red-950/80 text-red-400 border border-red-800/60 flex items-center gap-1">
+                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-red-950/80 text-red-400 border border-red-800/60 flex items-center gap-1">
                           <Shield className="w-2.5 h-2.5" /> ZERO APOLOGY
                         </span>
                       )}
@@ -819,7 +872,7 @@ export function App() {
         </div>
 
         {/* Right: The Living 33 Vertebrae Spinal Column Telemetry */}
-        <div className="w-80 md:w-96 shrink-0 h-full border-l border-zinc-800">
+        <div className="w-full lg:w-80 xl:w-96 shrink-0 h-72 lg:h-full border-t lg:border-t-0 lg:border-l border-zinc-800">
           <SpineGraphic
             vertebrae={vertebrae}
             activeCount={activeCount}
