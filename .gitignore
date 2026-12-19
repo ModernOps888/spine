@@ -23,6 +23,18 @@ dist/
 .env
 .env.*
 !.env.example
+*.key
+*.pem
+*.crt
+*.p12
+*.db
+*.sqlite
+*.sqlite3
+*.old
+*.old.*
+credentials.json
+token.json
+secrets/
 
 # OS artifacts
 .DS_Store

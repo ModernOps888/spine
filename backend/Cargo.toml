@@ -19,3 +19,6 @@ bytes = "1.6"
 async-stream = "0.3"
 sha2 = "0.10"
 aho-corasick = "1.1"
+
+[lints.rust]
+unsafe_code = "forbid"

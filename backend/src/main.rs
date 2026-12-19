@@ -136,12 +136,10 @@ pub fn is_valid_loopback_origin(raw: &str) -> bool {
 }
 
 fn build_app_router(state: Arc<AppState>) -> Router {
-    // Only the local HUD may call the gateway cross-origin.
+    // Only SPINE's own local HUD (:3333) may call the gateway cross-origin (shared Vite :5173 removed).
     let allowed_origins: Vec<axum::http::HeaderValue> = [
         "http://localhost:3333",
         "http://127.0.0.1:3333",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
     ]
     .iter()
     .filter_map(|o| o.parse().ok())
@@ -210,6 +208,14 @@ async fn security_headers_middleware(
     headers.insert(
         header::HeaderName::from_static("referrer-policy"),
         header::HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; object-src 'none'"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
     );
     resp
 }
@@ -455,21 +461,43 @@ pub fn redact_secrets(input: &str) -> String {
     final_out
 }
 
-/// Redacts sensitive credential literals from telemetry/DPO JSON payloads in place.
+/// Recursively redacts sensitive credential literals from all string values in telemetry/DPO JSON payloads.
 pub fn redact_json_event(val: &mut serde_json::Value) {
-    if let Some(obj) = val.as_object_mut() {
-        for field in &["prompt", "proposal", "challenge", "chosen", "rejected", "response_preview"] {
-            if let Some(serde_json::Value::String(s)) = obj.get_mut(*field) {
-                if !s.is_empty() {
-                    *s = redact_secrets(s);
-                }
+    match val {
+        serde_json::Value::String(s) => {
+            if !s.is_empty() {
+                *s = redact_secrets(s);
             }
         }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                redact_json_event(item);
+            }
+        }
+        serde_json::Value::Object(obj) => {
+            for (_k, v) in obj.iter_mut() {
+                redact_json_event(v);
+            }
+        }
+        _ => {}
     }
+}
+
+fn user_spine_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| std::path::PathBuf::from(h).join(".spine"))
 }
 
 #[tokio::main]
 async fn main() {
+    // Load credentials from isolated user profile (`~/.spine/.env`) first, keeping secrets out of git repos
+    if let Some(spine_home) = user_spine_dir() {
+        let home_env = spine_home.join(".env");
+        if home_env.is_file() {
+            let _ = dotenvy::from_path(&home_env);
+        }
+    }
     dotenv().ok();
     for env_fallback in &[".env", "backend/.env", "../.env"] {
         if std::env::var("OPENROUTER_API_KEY").map_or(true, |v| v.is_empty()) {
@@ -499,6 +527,7 @@ async fn main() {
         // a total `.timeout(120s)` also bounds the streamed body, silently truncating long
         // reasoning/SSE generations mid-sentence. Idle reads still fail fast on a stalled upstream.
         http_client: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(10))
             .read_timeout(std::time::Duration::from_secs(120))
             .pool_idle_timeout(std::time::Duration::from_secs(90))
@@ -1046,9 +1075,15 @@ pub fn next_event_id(prefix: &str) -> String {
 }
 
 pub fn telemetry_log_dir() -> std::path::PathBuf {
-    std::env::var("SPINE_LOG_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("logs"))
+    if let Ok(custom) = std::env::var("SPINE_LOG_DIR") {
+        if !custom.trim().is_empty() {
+            return std::path::PathBuf::from(custom);
+        }
+    }
+    if let Some(spine_home) = user_spine_dir() {
+        return spine_home.join("logs");
+    }
+    std::path::PathBuf::from("logs")
 }
 
 fn rotate_telemetry_log(log_dir: &std::path::Path) {
@@ -2321,10 +2356,79 @@ pub struct AttestRequest {
     pub reality_level: Option<u8>,
 }
 
+fn verify_spine_sensitive_request(
+    headers: &HeaderMap,
+    require_configured_token: bool,
+) -> Result<(), Response> {
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if sfs != "same-origin" && sfs != "none" && sfs != "same-site" {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Cross-site request blocked by Sec-Fetch-Site policy" })),
+            )
+                .into_response());
+        }
+    }
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let ok = matches!(
+            origin.trim(),
+            "http://localhost:3333" | "http://127.0.0.1:3333" | "http://localhost:8080" | "http://127.0.0.1:8080"
+        );
+        if !ok {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Untrusted Origin rejected by SPINE gateway policy" })),
+            )
+                .into_response());
+        }
+    }
+    let expected = std::env::var("SPINE_API_TOKEN")
+        .or_else(|_| std::env::var("SPINE_NOTIFY_TOKEN"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(exp) = expected {
+        let provided = headers
+            .get("x-spine-token")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| {
+                headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.strip_prefix("Bearer "))
+            })
+            .unwrap_or("");
+        let pb = provided.as_bytes();
+        let eb = exp.as_bytes();
+        let mut diff = pb.len() ^ eb.len();
+        for (x, y) in pb.iter().zip(eb.iter()) {
+            diff |= (*x ^ *y) as usize;
+        }
+        if diff != 0 {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Missing or invalid X-Spine-Token / Bearer token" })),
+            )
+                .into_response());
+        }
+    } else if require_configured_token {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "HTTP signing oracle disabled unless SPINE_API_TOKEN is configured" })),
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
 async fn attest_spine_handler(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(payload): Json<AttestRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, true) {
+        return resp;
+    }
     let reality_level = state.resolve_level(payload.reality_level);
     let target = payload.target_name.unwrap_or_else(|| "Enterprise System".to_string());
     let report = AdversarialAuditEngine::audit_proposal(&target, &payload.proposal, reality_level);
@@ -2349,6 +2453,7 @@ async fn attest_spine_handler(
         "attestation": attestation,
         "report": report,
     }))
+    .into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -2625,11 +2730,26 @@ mod streaming_order_tests {
         let mut ok_headers = HeaderMap::new();
         ok_headers.insert(header::ORIGIN, HeaderValue::from_static("http://127.0.0.1:3333"));
         let ok_resp = notify_spine_handler(
-            State(state),
+            State(state.clone()),
             ok_headers,
             Json(json!({"tool": "test", "persisted": true})),
         )
         .await;
         assert_eq!(ok_resp.status(), StatusCode::OK);
+
+        // Verify fail-closed HTTP signing oracle rejection when SPINE_API_TOKEN is unset
+        let mut bad_origin_headers = HeaderMap::new();
+        bad_origin_headers.insert(header::ORIGIN, HeaderValue::from_static("http://localhost:5173"));
+        assert!(verify_spine_sensitive_request(&bad_origin_headers, false).is_err());
+
+        // Verify recursive telemetry redaction scrubs nested fields & prompt_snippet
+        let fake_or = format!("{}1234567890abcdef1234567890abcdef", "sk-or-v1-");
+        let fake_gh = format!("{}1234567890abcdefghij1234567890abcd", "ghp_");
+        let mut nested = json!({
+            "prompt_snippet": fake_or,
+            "meta": { "nested_key": fake_gh }
+        });
+        redact_json_event(&mut nested);
+        assert!(!nested.to_string().contains("1234567890abcdef"));
     }
 }

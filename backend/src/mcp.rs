@@ -98,13 +98,19 @@ pub fn normalize_loopback_base(url: &str) -> String {
 fn spawn_hud_notify(client: &reqwest::Client, gateway_base: &str, payload: Value) {
     let client = client.clone();
     let endpoint = format!("{}/api/spine/notify", gateway_base);
+    let token = std::env::var("SPINE_NOTIFY_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
     tokio::spawn(async move {
-        let _ = client
+        let mut req = client
             .post(endpoint)
             .timeout(std::time::Duration::from_millis(600))
-            .json(&payload)
-            .send()
-            .await;
+            .json(&payload);
+        if let Some(ref tok) = token {
+            req = req.header("x-spine-token", tok);
+        }
+        let _ = req.send().await;
     });
 }
 
@@ -113,6 +119,7 @@ pub async fn run_stdio_server(api_key: String) {
     let mut reader = BufReader::new(stdin);
     let mut buf = Vec::new();
     let http_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(60))
         .build()

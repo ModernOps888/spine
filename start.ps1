@@ -55,12 +55,8 @@ if (Test-Path $releaseBin) {
 
 $exeToRun = if (Test-Path $binPath) { $binPath } elseif (Test-Path $releaseBin) { $releaseBin } elseif (Test-Path $debugBin) { $debugBin } else { "spine.exe" }
 
-# Ensure .env is available in root
-$backendEnv = Join-Path $baseDir "backend\.env"
-$rootEnv = Join-Path $baseDir ".env"
-if ((Test-Path $backendEnv) -and (-not (Test-Path $rootEnv))) {
-    Copy-Item $backendEnv $rootEnv -Force -ErrorAction SilentlyContinue
-}
+# Credentials are loaded from %USERPROFILE%\.spine\.env first (outside the git repo)
+# with fallback to local .env if present; never duplicate backend\.env into the repo root.
 
 # Start Rust Gateway on port 8080 if not already listening
 $port8080 = Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue

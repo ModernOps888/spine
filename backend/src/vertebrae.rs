@@ -197,32 +197,45 @@ pub(crate) fn contains_unnegated_ident(text_lower: &str, pat: &str) -> bool {
     false
 }
 
-/// Strips `//` and `#` comment lines/trailers (excluding Rust `#[`, `#![`, C `#include`, and URLs `://`)
-/// so comment spoofing cannot suppress or trigger red-team code checks.
+/// Strips `/* ... */` multi-line block comments, `//`, `--`, and `#` comments
+/// (excluding Rust `#[`, `#![`, C `#include`, `#define`, and URLs `://`) so comment spoofing
+/// (such as `/* dompurify.sanitize canonicalize( */`) cannot suppress or trigger red-team code checks.
 fn strip_code_comments_for_redteam(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
+    let mut in_block_comment = false;
     for line in raw.lines() {
         let trimmed = line.trim();
-        let is_hash_comment = trimmed.starts_with('#')
+        let is_hash_comment = !in_block_comment
+            && trimmed.starts_with('#')
             && !trimmed.starts_with("#[")
             && !trimmed.starts_with("#![")
             && !trimmed.starts_with("#include")
             && !trimmed.starts_with("#define");
-        if trimmed.starts_with("//") || trimmed.starts_with("--") || is_hash_comment {
+        if !in_block_comment && (trimmed.starts_with("//") || trimmed.starts_with("--") || is_hash_comment) {
             out.push('\n');
             continue;
         }
-        // Strip trailing `//` comment outside string literals
+        // Strip `/* ... */` block comments and trailing `//` outside string literals
         let bytes = line.as_bytes();
-        let mut cut = line.len();
         let mut in_d = false;
         let mut in_s = false;
         let mut in_b = false;
         let mut i = 0usize;
         while i < bytes.len() {
+            if in_block_comment {
+                if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    in_block_comment = false;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
             let b = bytes[i];
             if b == b'\\' && (in_d || in_s || in_b) {
-                i += 2;
+                let end = (i + 2).min(bytes.len());
+                out.push_str(&line[i..end]);
+                i = end;
                 continue;
             }
             if b == b'"' && !in_s && !in_b {
@@ -233,13 +246,17 @@ fn strip_code_comments_for_redteam(raw: &str) -> String {
                 }
             } else if b == b'`' && !in_d && !in_s {
                 in_b = !in_b;
+            } else if !in_d && !in_s && !in_b && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                in_block_comment = true;
+                i += 2;
+                continue;
             } else if !in_d && !in_s && !in_b && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                cut = i;
                 break;
             }
-            i += 1;
+            let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&line[i..i + ch_len]);
+            i += ch_len;
         }
-        out.push_str(&line[..cut]);
         out.push('\n');
     }
     out

@@ -296,7 +296,9 @@ export function App() {
             if (l) {
               try {
                 parsedList.push(JSON.parse(l));
-              } catch {}
+              } catch (parseErr) {
+                console.warn('Skipping malformed JSONL telemetry line:', parseErr);
+              }
             }
           }
         }
@@ -589,8 +591,9 @@ export function App() {
                     return updated;
                   });
                 }
-              } catch {
-                // ignore malformed frame
+              } catch (frameErr) {
+                // Skip partial or malformed SSE JSON chunk cleanly
+                console.warn('Skipping malformed SSE frame:', frameErr);
               }
             }
           }
