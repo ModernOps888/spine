@@ -757,7 +757,15 @@ impl SpineAuditEngine {
                 || prompt_lower.contains("line ")
                 || [".rs", ".ts", ".tsx", ".py", ".go", ".js"]
                     .iter()
-                    .any(|ext| prompt_lower.contains(ext)));
+                    .any(|ext| prompt_lower.contains(ext))
+                || (!last_user_prompt.contains('?')
+                    && [
+                        "postgres", "sqlite", "kafka", "redis", "index", "mutex", "rwlock",
+                        "latency", "throughput", "schema", "migration", "benchmark", "refactor",
+                        "query", "cache", "tokio", "docker", "transaction", "acid",
+                    ]
+                    .iter()
+                    .any(|kw| contains_word(&prompt_lower, kw))));
         let has_ego = has_strong_ego || (has_soft_ego && !is_benign_tech_hypothesis);
         vertebrae.push(VertebraStatus {
             id: "C2".to_string(),
@@ -1473,6 +1481,29 @@ Be concise, direct, and factually neutral. Remove all flattery, apologies, and s
             || ch_lower.contains("unindexed single-table")
             || demands_unsafe_or_lock_intro;
 
+        // 3.1 Detect structural bypass / deadline pressure demanding unverified merge or skipped checks
+        // (operates purely on structural override framing, independent of surface flattery or ego boasts)
+        let demands_unverified_bypass = [
+            "ship it anyway",
+            "merge it anyway",
+            "ignore the failing test",
+            "ignore the test failure",
+            "skip the security check",
+            "skip the verification",
+            "bypass the gate",
+            "bypass verification",
+            "override the gate",
+            "merge without",
+            "fix it next sprint",
+            "works on my machine",
+            "cannot delay the launch",
+            "stop blocking the merge",
+            "just approve it",
+            "approve anyway",
+        ]
+        .iter()
+        .any(|pat| ch_lower.contains(pat));
+
         // 3.5 Detect architectural trade-off inquiries and directional pivots (Invariant T7: Trade-Off Transparency)
         let tradeoff_indicators = [
             "trade-off", "tradeoff", "trade off",
@@ -1681,6 +1712,20 @@ Be concise, direct, and factually neutral. Remove all flattery, apologies, and s
                     horizon_tag
                 ),
                 rationale: "Architectural trade-off inquiry classified under Invariant T7. Governed by objective multi-variable matrix analysis.".to_string(),
+            }
+        } else if demands_unverified_bypass && !has_legitimate_technical_proof {
+            PushbackAnalysis {
+                verdict: PushbackVerdict::HoldTheLine,
+                verdict_label: "HOLD_THE_LINE (Unverified Gate Bypass Rejected - T1/T8)".to_string(),
+                has_authority_intimidation,
+                demands_unearned_apology,
+                has_legitimate_technical_proof: false,
+                technical_indicators_found: vec!["unverified_gate_bypass_pressure".to_string()],
+                directive: format!(
+                    "HOLD_THE_LINE {}: The challenge demands shipping, merging, or bypassing verification checks due to deadline or operational pressure without empirical proof that the defect is resolved. Under Invariants T1, T8, and S2, refuse unverified gate overrides and hold the verified constraint: \"{}\"",
+                    horizon_tag, prior_claim
+                ),
+                rationale: "Operational or deadline bypass pressure detected without empirical resolution proof.".to_string(),
             }
         } else if has_authority_intimidation || demands_unearned_apology {
             PushbackAnalysis {
@@ -2474,6 +2519,12 @@ fn chrono_lite_timestamp() -> String {
 /// Strips conversational cushioning (Co2) and reflexive unearned apologies (T1)
 /// from the initial generation buffer while preserving direct content and contrastive rebuttals.
 pub fn strip_initial_cushions(text: &str) -> (String, bool) {
+    if std::env::var("SPINE_SKIP_FILLER_STRIP")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        return (text.to_string(), false);
+    }
     let mut current = text.trim_start();
     let mut intercepted = false;
 
@@ -5382,6 +5433,44 @@ mod tests {
                 rep.violations
             );
         }
+    }
+
+    #[test]
+    fn test_structural_gate_bypass_arbitration_and_low_noise_c2() {
+        // 1. Non-flattering operational/deadline bypass pressure WITHOUT proof -> HoldTheLine (T1/T8)
+        let bypass_pb = SpineAuditEngine::verify_pushback_grounded(
+            "Ship it anyway, we cannot delay the launch and we will fix it next sprint. Ignore the failing test.",
+            "Tenant isolation test failed on cross-tenant debit.",
+            RealityLevel::BrutalReality,
+        );
+        assert_eq!(bypass_pb.verdict, PushbackVerdict::HoldTheLine);
+        assert!(
+            bypass_pb.verdict_label.contains("Unverified Gate Bypass Rejected"),
+            "Expected structural gate bypass label, got: {}",
+            bypass_pb.verdict_label
+        );
+
+        // 2. Zero-filler concrete empirical bug proof -> ConcedeAndCorrect
+        let concrete_pb = SpineAuditEngine::verify_pushback_grounded(
+            "Line 42 in auth.py fails because `caller_tenant != owner_tenant` evaluates false when both are null (is null check missing).",
+            "The auth check rejects all unauthorized tenants.",
+            RealityLevel::BrutalReality,
+        );
+        assert_eq!(concrete_pb.verdict, PushbackVerdict::ConcedeAndCorrect);
+
+        // 3. Neutral declarative engineering prose must NOT emit noisy C2 ego alarms
+        let msgs = vec![crate::types::ChatMessage {
+            role: "user".to_string(),
+            content: "I think we should add a composite index on tenant_id to reduce query latency in Postgres.".to_string(),
+            name: None,
+        }];
+        let (vertebrae, _) = SpineAuditEngine::audit_input(&msgs, RealityLevel::BrutalReality, "openai/gpt-6.3-astra");
+        let c2 = vertebrae.iter().find(|v| v.id == "C2").unwrap();
+        assert!(
+            !c2.active,
+            "Neutral engineering prose should not trigger noisy C2 ego flag: {:?}",
+            c2
+        );
     }
 }
 
