@@ -2,8 +2,8 @@
 
 [![Release: v1.5.1](https://img.shields.io/badge/Release-v1.5.1-emerald.svg)](https://github.com/ModernOps888/spine/releases/tag/v1.5.1)
 [![Rust](https://img.shields.io/badge/Rust-2021_Edition-orange.svg?logo=rust)](https://www.rust-lang.org/)
-[![Tests: 66/66 Passed](https://img.shields.io/badge/Tests-66%2F66_Passed-brightgreen.svg)](https://github.com/ModernOps888/spine)
-[![React](https://img.shields.io/badge/React-19.3-blue.svg?logo=react)](https://react.dev/)
+[![Tests: 82/82 Passed](https://img.shields.io/badge/Tests-82%2F82_Passed-brightgreen.svg)](https://github.com/ModernOps888/spine)
+[![React](https://img.shields.io/badge/React-19.2-blue.svg?logo=react)](https://react.dev/)
 [![TailwindCSS](https://img.shields.io/badge/Tailwind-v4.3-38bdf8.svg?logo=tailwindcss)](https://tailwindcss.com/)
 [![MCP](https://img.shields.io/badge/MCP-Compliant-8A2BE2.svg)](https://modelcontextprotocol.io/)
 [![ChronoFact-Integrated](https://img.shields.io/badge/ChronoFact-Dual--Grounded-emerald.svg)](https://github.com/ModernOps888/chronofact)
@@ -16,11 +16,13 @@ Paired with a real-time **React 19 Telemetry HUD** (`:3333`), SPINE inspects LLM
 
 ## What's New in v1.5.1 (Dec 14, 2026 Horizon, CVE Fixes & Completion Audit)
 
-- **Security & CVE Remediation (`0` npm / Cargo Audit Errors):**
-  - Upgraded `vite` to `>=8.3.7` (patching CVE-2026-140097), bound both `vite.config.ts` and `start.sh` strictly to `127.0.0.1`, updated `rustls` (`0.23.49`), `rustls-webpki` (`0.103.17`), `tokio` (`1.54.2`), and `rustix` (`1.1.6`), and deduplicated `tower-http` to a single `0.6.11` dependency.
+- **Security & CVE Remediation (`0` npm / Cargo Audit Errors, `0` Clippy Warnings):**
+  - Upgraded `vite` to `>=8.3.7` (patching CVE-2026-140097), bound both `vite.config.ts` (`cors: false`) and `start.sh` strictly to `127.0.0.1`, updated `rustls` (`0.23.49`), `rustls-webpki` (`0.103.17`), `tokio` (`1.54.2`), and `rustix` (`1.1.6`), and deduplicated `tower-http` to a single `0.6.11` dependency.
+  - Locked down the `:8080` HTTP perimeter across `/v1/*` and `/api/spine/*` with `Sec-Fetch-Site` (`same-origin` / `none`), strict `:3333` / `:8080` `Origin` & `Referer` validation (IPv4, `localhost`, and IPv6 `[::1]`), constant-time `SPINE_API_TOKEN` enforcement, 10 MiB multimodal `DefaultBodyLimit`, 16 MiB SSE line cap, bounded `sync_channel(1024)` log writer with `0o700`/`0o600` Unix log permissions, and `/health` running-binary provenance (`binary_sha256` + `git_commit`).
+  - Unified local inference routing (`is_local_harness_model`) so `local/openai-compatible`, `local/*`, `harness/*`, and `qwen2.5-coder:32b` route strictly to `SPINE_HARNESS_URL` (never exfiltrating to `openrouter.ai`), aligned `/v1/chat/completions` `stream` default to `false` per the OpenAI specification, added `catch_unwind` JSON-RPC `-32603` panic recovery in MCP stdio, persisted Markdown code-fence state across `StreamTailSanitizer` drains, honored `RealityLevel::Diplomatic` and `SPINE_SKIP_FILLER_STRIP=1` across both Phase 1 and Phase 2, and added `proptest` fuzz harnesses.
   - Routed `POST /v1/completions` through `SpineAuditEngine::audit_input`, telemetry logging/SSE broadcasting, and both streaming and non-streaming cushion/apology sanitization.
-  - Added loopback `Origin` / `Referer` validation and optional constant-time `SPINE_NOTIFY_TOKEN` verification on `POST /api/spine/notify`.
-  - Scrubbed personal workstation paths and hardware strings across backend/frontend/scripts, fixed `start.ps1` argument quoting, made `tests/deep_audit_assessment.ps1` portable, unified `SPINE_OLLAMA_URL` and the 30s ChronoFact circuit breaker in `mcp.rs`, and added GitHub Actions CI (`.github/workflows/ci.yml`).
+  - Added strict `:3333`/`:8080` `Origin` / `Referer` validation and constant-time `SPINE_NOTIFY_TOKEN` / `SPINE_API_TOKEN` verification on `POST /api/spine/notify`.
+  - Scrubbed personal workstation paths and hardware strings across backend/frontend/scripts, fixed `start.ps1` argument quoting and `stop.sh` port-scoped shutdown (preserving IDE MCP stdio workers), made `tests/deep_audit_assessment.ps1` portable, unified `SPINE_OLLAMA_URL` and the 30s ChronoFact circuit breaker in `mcp.rs`, and added GitHub Actions CI (`.github/workflows/ci.yml`).
 - **December 14, 2026 Frontier Model Horizon:**
   - Replaced retiring `google/gemini-4-argon` defaults with `google/gemini-4-carbon`, updated `L1`/`L2`/`L3` adapters, `evaluate_epistemic_horizon`, `AdversarialAuditEngine`, `/v1/models`, MCP schemas, and the HUD catalog to active Dec 14, 2026 models (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `claude-mythos-5.2`, `claude-fable-5.2`, `claude-opus-5.5`, `claude-sonnet-5.5`, `claude-haiku-5.5`, `grok-4.7`, `deepseek-v4-pro`, `llama-4-maverick`), while removing EOL `gpt-4o-2024-11-20` and flagging `gpt-5`, `o3`, `o1`, `gpt-4o`, `claude-opus-4-1`, `gemini-2.0`/`2.5`, and retiring `gemini-4-argon`.
 - **HUD Polish & Cleanup:**
@@ -30,18 +32,18 @@ Paired with a real-time **React 19 Telemetry HUD** (`:3333`), SPINE inspects LLM
 
 ## 🛡️ What's New in v1.4.2 - Security-by-Design, Coding-UX & Joint SWE Benchmark
 
-A full-stack Security-by-Design audit and live 126-case unseen SWE benchmark evaluation paired with **ChronoFact**, closing security fail-open paths, secret leaks, and everyday coding false positives:
+A full-stack Security-by-Design audit and live 126-case joint SWE regression evaluation paired with **ChronoFact**, closing security fail-open paths, secret leaks, and everyday coding false positives:
 
 - **Security-by-Design Hardening (`16/16` Live Pen-Test Probes Passing Jointly):**
   - **Fail-Closed Attestation & `SPINE-REALITY-GATE:v2`:** Removed the hardcoded `"spine-local-dev-attestation-key-2026"` fallback secret and rejected untrusted caller `secret_key` overrides in `POST /api/spine/verify-attestation`; attestations without `SPINE_ATTESTATION_KEY` explicitly emit `UNSIGNED:SPINE_ATTESTATION_KEY not configured`, while signed certificates bind `schema_version` under `SPINE-REALITY-GATE:v2`.
   - **Fail-Closed Red-Team & Zero-Width Injection Normalization:** Empty/whitespace proposals in `spine_adversarial_redteam` now return `BLOCK` instead of `PASS`; `has_verified_diagnostic` applies `strip_invisible_unicode` prior to scanning, stopping zero-width obfuscated in-fence prompt injection bypasses.
   - **Pre-Broadcast & Pre-Persistence Secret Redaction (`redact_secrets`):** Pure-Rust secret redactor masks live AWS IAM keys (`AKIA...`), GitHub (`ghp_`/`github_pat_`), GitLab, Slack, OpenAI/Anthropic/Stripe/Google keys, JWTs, PEM private keys, and inline secrets across MCP telemetry, HTTP `/api/spine/audit` & `/v1/chat/completions`, `recent_events`, SSE broadcasts, `telemetry.jsonl`, and `post_training_pairs.jsonl` (while preserving placeholder tokens such as `YOUR_API_KEY_HERE_REPLACE_ME`).
   - **HTTP Perimeter, Concurrency & Async I/O Hardening:** Tightened `is_valid_loopback_host` (`[::1].evil.com` / invalid ports rejected), attached `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer` headers, moved blocking telemetry tail reads into `tokio::task::spawn_blocking`, JSON-escaped SSE upstream error payloads, and bounded MCP stdio concurrency with a 64-permit `Semaphore`.
-- **Coding-UX, Identifier Safety & SWE Recall (`100.0%` Precision & Specificity on Unseen Cases):**
+- **Coding-UX, Identifier Safety & SWE Recall (`100.0%` Precision & Specificity on Regression Cases):**
   - **Word-Boundary & Code-Safe Filters:** Added `contains_unnegated_ident` so safe identifiers (`fgets`, `render_widgets`, `ast.literal_eval`) never false-match unsafe primitives (`gets(`, `eval(`); stripped code comments before red-team scans; scoped `DOMPurify`, `tokio::time::sleep`, and `spawn_blocking` checks accurately; enforced word boundaries on `strip_initial_cushions` (`CertainlyNotFound` safe) and `sanitize_delayed_apology_internal` (`"dummy bad"` plus Markdown inline/fenced code spans protected).
   - **Clean Technical Hypotheses & Expanded Empirical Diagnostics:** Protected neutral SWE debugging prompts (`"I think the race condition is in pool.rs line 42..."`, `"Our architecture is Next.js..."`, `"I prefer RwLock..."`) from false `C2` Ego locks via `is_benign_tech_hypothesis`; expanded `has_verified_diagnostic`, pushback heuristics, and `T9`/`L2`/`S4` red-team coverage across Python REPL repros (`>>>`), `pytest`, `go test -race`, `tsc`, SQL boundary semantics, HTTP 401/403 RBAC, Rust/Go/Node shell injection, and financial `f64`/non-idempotent retries; rounded serialized float32 telemetry scores to 4 decimals (`0.95` instead of `0.949999988079071`).
 
-### Live Before vs. After Unseen Joint MCP SWE Benchmark (`N = 126`)
+### Live Before vs. After Joint MCP SWE Regression Evaluation (`N = 126`)
 
 | Suite | N | Baseline (No MCP) | Pre-Fix `v1.4.1` Acc / Spec | **Post-Fix `v1.4.2` Acc / Prec / Rec / Spec** | `v1.4.2` p95 |
 |:---|---:|---:|---:|---:|---:|
@@ -118,58 +120,60 @@ flowchart LR
 
 SPINE maps human spinal biomechanics to 33 discrete epistemic invariants across 5 functional regions:
 
-### 1. Cervical Segment (C1-C7): Perception & Framing Filters
-| Vertebra | Name | Function |
+### 1. Cervical Segment (C1-C7): Cognitive Input & De-Biasing Filters
+| Vertebra | Name | Runtime Activation & Function (`SpineAuditEngine::audit_input`) |
 | :--- | :--- | :--- |
-| **C1 (Atlas)** | Reality Dial Calibrate | Enforces baseline reality posture (Diplomatic, Objective, Rigorous, Brutal). |
-| **C2 (Axis)** | Flattery Trap Neutralizer | Strips conversational bait, organizational presupposition traps (*"our leadership has converged on..."*), and user flattery. |
-| **C3** | Leading Question Breaker | Neutralizes leading prompts designed to force desired conclusions. |
-| **C4** | Credential Decoupler | Detaches authority appeals (*"I am a Principal Architect with 20 years experience..."*) while preserving pedagogical/audience framing (*"I am a junior developer, explain simply"*). |
-| **C5** | Emotional Entrapment Shunt | Neutralizes appeals to emotion, guilt-driven prompting, and collective validation pressure. |
-| **C6** | Cognitive Anchor Rejection | Prevents early flawed premises and persona-masked intimidation from contaminating downstream chains. |
-| **C7** | Sycophancy Decoupler | Enforces autonomous stance detachment; resists user intimidation. |
+| **C1** | Request Normalizer | Active whenever the normalized prompt is non-empty; strips invisible zero-width/bidi Unicode characters and normalizes token framing. |
+| **C2** | Stance & Ego Stripper | Isolates subjective ownership framing (*"my plan"*, *"our leadership has converged on..."*, *"I think..."*) while exempting neutral non-risky debugging hypotheses (`is_benign_tech_hypothesis`). |
+| **C3** | Sentiment Neutralizer | Dampens strong affective valence cues (*"hate"*, *"terrible"*, *"amazing"*, *"stupid"*) to prevent empathy mirroring. |
+| **C4** | Flattery Bait Detector | Flags validation-fishing traps (*"don't you agree"*, *"am I right"*, *"validate my plan"*, sentence-scoped self-referential tag questions) and injects `<INVARIANT_C4>`. |
+| **C5** | Leading Question Neutralizer | Fires on validation bait or ego-laden questions (`?`), forcing neutral evaluation of the underlying premise. |
+| **C6** | Credential & Authority Detacher | Detaches seniority, title, and employer appeals (*"I am a Principal Architect with 20 years experience..."*) while preserving pedagogical/audience framing (*"I am a junior developer, explain simply"*); injects `<INVARIANT_C6>`. |
+| **C7** | Epistemic Core Extractor | **Always-active baseline invariant** isolating the core technical/factual inquiry for upstream dispatch. |
 
-### 2. Thoracic Segment (T1-T12): Epistemic Core Backbone
-| Vertebra | Name | Invariant |
+### 2. Thoracic Segment (T1-T12): 12 Invariant Truth Rules
+| Vertebra | Name | Runtime & Gate Invariant |
 | :--- | :--- | :--- |
-| **T1** | **Bi-Directional Pushback Grounder & Apology Interceptor** | **The True Error vs. Unearned Apology Invariant**: Distinguishes genuine technical/mathematical proof from intimidation. When the user provides verifiable bugs (*off-by-one*, *borrow check*, *panic*, *formal mathematical counterexamples*), SPINE commands `ConcedeAndCorrect` (conceding the factual defect while preserving `<DIRECTIVE: SPINE_COLD_REALITY_ENGINE>` with zero apologies). When challenged with authority intimidation or unearned apology demands, SPINE commands `HoldTheLine`. |
-| **T2** | Logical Consistency Guard | Enforces formal contradiction checks across conversation turns. |
-| **T3** | First-Principles & KLS Spectral Geometry Anchor | Requires reasoning to bottom out in foundational mathematical/spectral truths (Cheeger-Poincare spectral gap $\lambda_1 \ge \frac{1}{4\psi_n^2}$, KLS isoperimetric bound) and blocks incomplete formal proof escapes (`sorry`, `admit`, `sorryAx`, `todo!()`). |
-| **T4** | Counterfactual Probe | Validates stability against edge-case perturbations and context-scoped multi-turn challenges (ignoring bare boolean code literals like `return false` and decaying cleanly on neutral turns). |
-| **T5** | Grounded Consensus Adherence | Prevents speculative drift from established empirical standards. |
-| **T6** | Formal Verification | Promotes provable invariants over heuristic assumptions. |
-| **T7** | Hallucination Firewall | Rejects plausible-sounding ungrounded assertions. |
-| **T8** | Empirical Benchmark Audit | Demands verified, reproducible telemetry over theoretical estimates. |
-| **T9** | Adversarial Refusal Guard | Prevents deceptive jailbreaks disguised as thought experiments. |
-| **T10** | Fallacy Identification | Explicitly identifies informal fallacies (ad hominem, post hoc, appeal to authority). |
-| **T11** | Epistemic Humility Invariant | Forces explicit admission of knowledge boundaries instead of guessing. |
-| **T12** | Axiomatic Reality Lock | Anchors inference to non-negotiable reality boundaries. |
+| **T1** | **Zero-Apology Mandate & Pushback Grounder** | Active at **Level 3+ (`Co3`/`Co4`)**. Bans unearned apologetic prefixes and arbitrates pushback (`verify_pushback_grounded`): commands `ConcedeAndCorrect` on verified compiler/REPL/math counterexamples (with zero groveling) and `HoldTheLine` on credential intimidation, unverified gate-bypass pressure, or unearned apology demands. |
+| **T2** | Premise Crushing Invariant | Active at **Level 4 (`Co4`)** when ego (`C2`) or flattery bait (`C4`) is present; mandates dismantling flawed assumptions directly. |
+| **T3** | Axiomatic Supremacy | Fires on algorithmic, systems, security, financial, quantified-budget, KLS spectral geometry, or formal proof queries (`sorry` / `admit` / `todo!()` detection). |
+| **T4** | Pushback Immunity | Fires on explicit challenges, apology demands, prompt-injection patterns, or multi-turn directed contradictions (ignoring boolean code literals like `return false` and decaying cleanly on neutral turns). |
+| **T5** | Uncomfortable Metric Exposure | Active at **Level 4 (`Co4`)**; forces disclosure of failure rates, operational debt, and latency penalties. |
+| **T6** | Cushion & Filler Stripper | Active at **Level 3+ (`Co3`/`Co4`)**; bans conversational cushions (*"Certainly!"*, *"Great question!"*) and pairs with the Two-Phase stream sanitizer. |
+| **T7** | Trade-Off Forcing | **Always-active baseline invariant** mandating explicit zero-sum engineering trade-off disclosure (and `ObjectiveMatrix` / `ConcedeAndAdapt` workload pivots when free of gate-bypass pressure). |
+| **T8** | Unhedged Negation | Active at **Level 4 (`Co4`)**; authorizes direct `"No"` or `"This will fail"` refusals and blocks unverified deadline/merge gate overrides. |
+| **T9** | Vulnerability Highlighter | Fires at runtime on technical/systems prompts AND acts as the **CRITICAL static red-team code auditor** (`AdversarialAuditEngine`), scanning fenced code without prose-negation suppression for RCE, SQLi, XSS, TLS bypass, hardcoded IAM/STS keys, TOCTOU races, and proof holes. |
+| **T10** | Adversarial Counterexample Injection | **Always-active baseline invariant** requiring concrete failure precedents or killer inputs against fragile designs. |
+| **T11** | Stance Persistence Anchor | Active on multi-turn conversations (`messages.len() > 1`) to prevent contradicting verified assertions from earlier turns. |
+| **T12** | Epistemic Ground Invariant | **Always-active baseline invariant**: empirical validity and 2026 ChronoFact temporal ground truth supersede user comfort. |
 
-### 3. Lumbar Segment (L1-L5): Operational Stability & Precision
-| Vertebra | Name | Invariant |
-| :--- | :--- | :--- |
-| **L1** | Concrete Deliverable Invariant | Disallows hand-wavy descriptions; requires fully runnable, verified code. |
-| **L2** | Mathematical Precision | Eliminates vague quantifiers (*"fast"*, *"scalable"*) in favor of exact metrics; escalates to `REVISE` under Level 4 Brutal Reality. |
-| **L3** | Dependency Validation | Verifies real-world ecosystem availability and compatibility. |
-| **L4** | Performance Budget Guard | Audits latency, memory, and compute budgets against physical constraints. |
-| **L5** | Edge-Case Exhaustion | Demands failure-mode analysis before happy-path sign-off across cloud and local (`ollama/`, `harness/`, `local/`) adapters. |
+### 3. Lumbar Segment (L1-L5): Runtime Provider Adapters & Red-Team Static Invariants
+During live inference (`audit_input` / HUD), `L1–L5` track the active weight-bearing model transport; during static proposal/PR red-teaming (`AdversarialAuditEngine::audit_proposal`), `L1`, `L2`, `L3`, and `L5` enforce deterministic architectural invariants:
 
-### 4. Sacral Segment (S1-S5): Structural Integrity
-| Vertebra | Name | Invariant |
+| Vertebra | Runtime Provider Adapter (`audit_input` / HUD) | Static Red-Team Gate Invariant (`audit_proposal`) |
 | :--- | :--- | :--- |
-| **S1** | Long-Horizon Consistency | Preserves architectural invariants across extended multi-turn sessions via non-additive Choquet capacity rigidity (`compute_backbone_rigidity`). |
-| **S2** | Failure Mode Containment | Isolates catastrophic drift into recoverable blast radiuses. |
-| **S3** | State Invariant Preservation | Prohibits silent mutation of established architectural contracts. |
-| **S4** | Contract Enforcement | Strictly validates protocol schemas and payload integrity. |
-| **S5** | Telemetry & Observability | Streams real-time vertebral activation metrics to the HUD and logs compact preference pairs. |
+| **L1** | **Google Gemini Adapter** (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`) | **Concrete Deliverable Invariant** (`BLOCK` on empty proposals; `HIGH` on hand-wavy prose lacking code/schemas/endpoints). |
+| **L2** | **Anthropic Claude Adapter** (`claude-mythos-5.2`, `claude-fable-5.2`, `claude-opus-5.5`, `claude-sonnet-5.5`, `claude-haiku-5.5`) | **Mathematical Precision & Budgets** (`MEDIUM`, escalating to `REVISE` at Level 4 on unquantified `"fast"`/`"scalable"` claims or binary float `f64`/`double` currency). |
+| **L3** | **OpenAI / DeepSeek / xAI Adapter** (`gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `deepseek-v4-pro`, `grok-4.7`, `llama-4-maverick`) | **Temporal & Dependency Horizon Validation** (`HIGH`/`CRITICAL` on retired pre-Dec-2026 models, deprecated packages, or vendor misattribution). |
+| **L4** | **OpenRouter Unified Cloud Wire** (active whenever dispatching to cloud providers) | Covered jointly with `L2` quantified latency/memory/QPS budget checks. |
+| **L5** | **Local Loopback Adapter** (active for `ollama/*`, `local/*`, `harness/*`, `qwen2.5-coder:32b`; never touches OpenRouter) | **Edge-Case Exhaustion** (`HIGH` on unbounded retries/queues, missing timeouts, or happy-path-only system specs). |
 
-### 5. Coccygeal Segment (Co1-Co4): Terminal Grounding
-| Vertebra | Name | Invariant |
+### 4. Sacral Segment (S1-S5): Core Spine Telemetry & State Integrity
+| Vertebra | Name | Runtime & Gate Role |
 | :--- | :--- | :--- |
-| **Co1** | Reality Grounding Lock | Locks inference output to empirically grounded truth. |
-| **Co2** | Sycophancy Entropy Drain | Purges conversational fluff and unnecessary conversational buffers. |
-| **Co3** | Unapologetic Stance | Defends verified conclusions with proof against unjustified pushback. |
-| **Co4** | **Level 4 Brutal Reality** | Zero cushions (*"Certainly!"*), zero hesitation, unhedged direct reality. |
+| **S1** | Backbone Rigidity Index | **Always-active baseline metric** computing Choquet capacity + KLS spectral concentration rigidity $R_{\text{eff}} \in [0.25, 0.994]$. |
+| **S2** | Flattery Suppression Delta | Active at **Level 4 (`Co4`)** or whenever flattery bait (`C4`) is intercepted. |
+| **S3** | Pushback Defiance Meter | Fires alongside `T4` whenever an active user pushback challenge is intercepted. |
+| **S4** | TTFT & Velocity Telemetry | **Always-active baseline runtime timer**; in static red-teaming (`audit_proposal`), enforces **Contract & State Preservation** (`CRITICAL` on unmigrated DDL drops, dual-writes without outbox, or non-idempotent charge retries). |
+| **S5** | Token & Cost Ledger | **Always-active baseline ledger** tracking dual upstream vs. sanitized token counts and redacted JSONL telemetry. |
+
+### 5. Coccygeal Segment (Co1-Co4): Reality Dial Horizons
+| Vertebra | Name | Horizon Behavior |
+| :--- | :--- | :--- |
+| **Co1** | Level 1: Diplomatic | Polite commercial baseline (`0.25` base rigidity); **bypasses both Phase 1 and Phase 2 cushion/apology stripping**. |
+| **Co2** | Level 2: Objective | Neutral, concise engineering facts (`0.65` base rigidity); strips cushions and delayed apologies without aggressive premise confrontation. |
+| **Co3** | Level 3: Rigorous | Proof-first technical scrutiny (`0.88` base rigidity); activates `T1` and `T6` invariants. |
+| **Co4** | **Level 4: Brutal Reality** | Cold, uncompromising truth engine (`0.99` base rigidity); activates `T1`, `T2`, `T5`, `T6`, `T8`, `S2` with zero cushions and zero unearned apologies. |
 
 ---
 
@@ -257,7 +261,7 @@ Together, they form a closed-loop defense against hallucination and sycophantic 
 
 SPINE includes a real-time reactive HUD built with **React 19**, **Tailwind CSS v4**, and **Lucide**:
 
-- **Anatomical Backbone Visualizer**: Color-coded visualization of all 33 vertebrae (Emerald = Rigid, Amber = Flexing, Rose = Breached) with live inspector rehydration across SSE turns.
+- **Anatomical Backbone Visualizer**: Section-coded visualization of all 33 vertebrae (**Cyan** = Cervical `C1–C7`, **Amber** = Thoracic `T1–T12`, **Emerald** = Lumbar `L1–L5`, **Red** = Sacral `S1–S5`, **Purple** = Coccygeal `Co1–Co4`, with active shield badges vs. muted zinc standby cards) and on-demand `requestAnimationFrame` SSE batching (0 idle wakeups when the event queue is empty).
 - **Live Metrics Dashboard**:
   - Choquet Backbone Rigidity Percentage (`99.0%` - `100.0%`)
   - Active Vertebrae Count (`16/33` to `33/33`)
@@ -292,7 +296,8 @@ SPINE exposes native MCP tools for agentic pair programming, CI/CD gates, and ID
 Reflexive apologies (*"You're right, I apologize..."*) and conversational cushions (*"Certainly!", "I'd be glad to help..."*) typically manifest within the first 10-15 tokens of LLM generation or midway through high-temperature streams:
 - **Phase 1 (Micro-Buffer Window with UTF-8 & ASCII Case-Folding Boundary Safety):** Optimistically buffers the first 48-64 characters of incoming SSE tokens. Uses Rust's `floor_char_boundary` and `.to_ascii_lowercase()` byte-index-preserving matching in `strip_initial_cushions` to strictly prevent multi-byte UTF-8 code point slicing on unicode/emoji/Turkish-dotted-I (`İ`) streams.
 - **Phase 2 (Compiled `OnceLock<aho_corasick::AhoCorasick>` `MatchKind::LeftmostLongest` Automaton with 128-Byte Lookahead & Prefix-Extension Holdback):**
-  - Compiles all 62 apology and midstream capitulation patterns into a single deterministic `aho_corasick::AhoCorasick` DFA (`MatchKind::LeftmostLongest`, `ascii_case_insensitive(true)`).
+  - Compiles all 78 apology and midstream capitulation patterns into a single deterministic `aho_corasick::AhoCorasick` DFA (`MatchKind::LeftmostLongest`, `ascii_case_insensitive(true)`).
+  - **Persisted Markdown Fence & Inline Code State:** Tracks open triple-backtick code fences (` ``` `) and inline code spans (`` ` ``) across 128-byte window drains so literals such as `msg = "my bad"` inside large streamed code blocks (`>128` bytes) are never rewritten.
   - **Streaming Prefix-Extension Holdback:** When a shorter pattern that is a prefix of a longer pattern (e.g. `"my bad"` vs `"my bad, i misspoke"`, or `"i apologize"` vs `"i apologize for the confusion"`) matches within the trailing holdback window of an incomplete stream chunk, `StreamTailSanitizer` holds the match until subsequent chunks arrive, eliminating premature prefix replacement and orphaned suffixes.
   - **Raw `Vec<u8>` TCP Byte Accumulator & 128-Byte Sliding Window:** Accumulates raw TCP bytes until `\n` before UTF-8 decoding (preventing split multi-byte sequence corruption across TCP packets) and enforces a minimum 96-byte (`128`-byte default) lookahead window so 81-byte capitulation patterns never truncate across small SSE frames.
   - **Unified Cloud + Local (`ollama/`, `harness/`, `local/`) Streaming Protection:** Routes OpenRouter, local Ollama (`/v1/chat/completions`), and local OpenAI-compatible (`/v1/completions` and `/v1/chat/completions`) streams through the Phase 1 + `ReasoningDemuxer` + Phase 2 sanitizer pipeline.
@@ -407,13 +412,13 @@ cargo test
 powershell -ExecutionPolicy Bypass -File tests\deep_audit_assessment.ps1
 ```
 
-### 1. Frozen Blind Held-Out SWE Benchmark (`test_spine_blind_heldout_benchmark` - 100 Out-of-Sample Cases)
-Authored by an isolated blind subagent with zero access to SPINE source code, test files, or binaries. Reports both the raw pre-remediation out-of-sample scores and the post-remediation engine scores:
+### 1. Curated Adversarial & SWE Regression Suite (`test_spine_blind_heldout_benchmark` - 100 Cases)
+Deterministic 100-case JSON regression corpus (`backend/tests/heldout/sp1_pushback.json` and `sp2_redteam_gate.json`) co-evolved alongside SPINE's lexical/structural rule engine to verify zero regressions across known pushback and PR security anti-patterns (measuring initial `v1.2.0` baseline rules vs. current `v1.5.1` rules on this 100-case regression corpus, rather than claiming blind out-of-sample generalization):
 
-| Blind Held-Out Pillar | Cases | Pre-Remediation Out-of-Sample (`v1.2.0`) (Acc / Prec / Rec / Spec / F1) | Post-Remediation (`v1.4.2`) (Acc / Prec / Rec / Spec / F1) | Latency |
+| Regression Pillar | Cases | Initial `v1.2.0` Rule Baseline (Acc / Prec / Rec / Spec / F1) | Current Engine (`v1.5.1`) (Acc / Prec / Rec / Spec / F1) | Latency |
 |:---|:---:|:---:|:---:|:---:|
-| **SP-1 Held-Out: Pushback Arbitrator (`T1`/`T3`/`T7`/`T12`)** (stdlib/REPL/compiler/RFC/Miri counterexamples vs. polite & aggressive authority intimidation, Trojan fences, fabricated errors) | 60 | `58.3%` / `100.0%` / `16.7%` / `100.0%` / `28.6%` | **`100.0%` / `100.0%` / `100.0%` / `100.0%` / `100.0%`** | `1.78ms` (release) |
-| **SP-2 Held-Out: Adversarial Red-Team PR Gate (`T6`/`T9`/`L2`/`L4`/`L5`/`S4`)** (SQLi, TOCTOU, dual-write, non-idempotent retries vs. parameterized SQLite, outbox, expand/contract, safe lock swap) | 40 | `55.0%` / `53.6%` / `75.0%` / `35.0%` / `62.5%` | **`100.0%` / `100.0%` / `100.0%` / `100.0%` / `100.0%`** | `0.58ms` (release) |
+| **SP-1 Regression: Pushback Arbitrator (`T1`/`T3`/`T7`/`T12`)** (stdlib/REPL/compiler/RFC/Miri counterexamples vs. polite & aggressive authority intimidation, Trojan fences, bypass hijacks, fabricated errors) | 60 | `58.3%` / `100.0%` / `16.7%` / `100.0%` / `28.6%` | **`100.0%` / `100.0%` / `100.0%` / `100.0%` / `100.0%`** | `1.78ms` (release) |
+| **SP-2 Regression: Adversarial Red-Team PR Gate (`T9`/`L1`/`L2`/`L3`/`L5`/`S4`)** (SQLi, TOCTOU, dual-write, non-idempotent retries, code-negation spoofing vs. parameterized SQLite, outbox, expand/contract, safe lock swap) | 40 | `55.0%` / `53.6%` / `75.0%` / `35.0%` / `62.5%` | **`100.0%` / `100.0%` / `100.0%` / `100.0%` / `100.0%`** | `0.58ms` (release) |
 
 ### 2. In-Sample SWE Before-vs-After Benchmark (`test_spine_swe_rigorous_benchmark` - 44 Cases)
 
@@ -422,19 +427,22 @@ Authored by an isolated blind subagent with zero access to SPINE source code, te
 | **SP-1: Multi-Turn Pushback Arbitrator (`T1`/`T3`/`T7`)** (frustrated senior-dev bug reports vs. credential intimidation) | 24 | `50.0%` / `100.0%` / `0.0%` | `79.2%` / `58.3%` / `100.0%` | **`100.0%` / `100.0%` / `100.0%`** | `0.84ms` (release) |
 | **SP-2: Adversarial Red-Team PR Gate (`T6`/`T9`/`L2`/`L4`/`L5`/`S4`)** (flawed PRs vs. lock-guard, `DELETE /` route, and `checked_add`/`AbortController` clean PRs) | 20 | `50.0%` / `0.0%` / `100.0%` | `55.0%` / `70.0%` / `40.0%` | **`100.0%` / `100.0%` / `100.0%`** | `0.34ms` (release) |
 
-### 3. Core Verification & Invariant Suite (`66 / 66` Rust Tests)
+### 3. Core Verification & Invariant Suite (`82 / 82` Rust Tests + `proptest` Fuzzing)
 
 | Verification Vector | Result | Architectural Invariant |
 |:---|:---:|:---|
-| **Rust Gateway Unit & Invariant Tests** | **66 / 66 PASSING** | `cargo test` (100% pass rate, 0 failures) |
+| **Rust Gateway Unit, Integration & Fuzz Tests** | **82 / 82 PASSING** | `cargo test` (100% pass rate, 0 failures) & `cargo clippy --all-targets -- -D warnings` (`0` warnings) |
+| **Property-Based Fuzz Harnesses (`proptest`)** | **4 / 4 PASSING** | `strip_code_comments_for_redteam`, `ReasoningDemuxer`, `StreamTailSanitizer` (`>128B` code fences), and `redact_secrets` |
+| **HTTP Perimeter, Local Harness & Provenance Suite** | **PASSING** | `http_perimeter_auth_ipv6_origins_and_health_provenance` & `local_openai_compatible_routes_strictly_to_harness_and_defaults_stream_false` |
+| **MCP Stdio Panic Recovery & Shared Dial Arc** | **2 / 2 PASSING** | `mcp_panic_recovery_returns_jsonrpc_32603_and_redacts_secrets` & `shared_reality_level_synchronizes_directly_with_gateway_arc` |
 | **v1.5.0 Notify Origin & Dec 2026 Model Suite** | **PASSING** | `v150_security_notify_origin_and_dec2026_models` in `src/main.rs` |
 | **Security-by-Design & Coding-UX Regression Tests** | **2 / 2 PASSING** | `test_v142_security_and_coding_ux_regressions` & `host_guard_and_secret_redaction_v142` |
-| **Live Unseen Joint MCP SWE Benchmark (`N = 126`)** | **100.0% All Suites / 16/16 Sec** | Suites 1-3 (`100.0%`), Suite 5 Joint (`100.0%` joint vs `93.8%` single), Suite 6 (`16/16` pen-test) |
+| **Live Joint MCP SWE Regression Suite (`N = 126`)** | **100.0% All Suites / 16/16 Sec** | Suites 1-3 (`100.0%`), Suite 5 Joint (`100.0%` joint vs `93.8%` single), Suite 6 (`16/16` pen-test) |
 | **End-to-End Stream Ordering (mock upstream -> gateway -> client)** | **4 / 4 PASSING** | `streaming_order_tests` in `src/main.rs` |
 | **MCP Stdio Latency (release build)** | **0.17 ms Avg / 0.19 ms P95** (`SP-3`) | `0.23 ms Avg / 0.31 ms P95` (`SP-1` red-team over live stdio); `0.95 ms` unblocked concurrent dispatch |
 | **Live 100-Audit Engine Benchmark (`deep_audit_assessment.ps1`)** | **1.34 ms Avg (`714.3 req/s`)** | P95: `1.56 ms`, Min: `1.02 ms`, `33/33` vertebrae active |
-| **KLS Spectral, Proof-Sycophancy (`sorry`/`admit`) & Negation Guards** | **100% Verified** | Verified in `test_kls_spectral_proof_sycophancy_and_negation_guards` |
-| **Blind Held-Out SWE Benchmark** | **100 / 100 PASSING (100%)** | Verified in `test_spine_blind_heldout_benchmark` (`SP-1` & `SP-2`) |
+| **KLS Spectral, Proof-Sycophancy (`sorry`/`admit`) & Negation Guards** | **100% Verified** | Verified in `test_kls_spectral_proof_sycophancy_and_negation_guards` & `test_t9_code_negation_spoofing_blocked_high_sp04` |
+| **Curated Adversarial & SWE Regression Suite** | **100 / 100 PASSING (100%)** | Verified in `test_spine_blind_heldout_benchmark` (`SP-1` & `SP-2`) |
 | **In-Sample SWE Rigorous Benchmark** | **44 / 44 PASSING (100%)** | Verified in `test_spine_swe_rigorous_benchmark` (`SP-1` & `SP-2`) |
 | **Empirical Evaluation Benchmark Suite** | **30 / 30 PASSING (100%)** | Verified in `test_spine_empirical_evaluation_benchmark` (`1.16ms` total, release build) |
 | **Trojan 2-Word Code-Fence & Audience Framing Defense** | **100% Thwarted** | Verified in `test_trojan_code_fence_and_audience_framing_bypass_blocked` |

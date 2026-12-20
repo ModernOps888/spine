@@ -327,61 +327,74 @@ export function App() {
     e.target.value = '';
   };
 
-  // Dual-buffer ring + requestAnimationFrame (RAF) loop throttled to 60 FPS (~16.6ms)
-  // Decouples 4 kHz network SSE event broadcasts from React 19 re-renders under concurrent streams.
+  // Dual-buffer ring + on-demand requestAnimationFrame (RAF) batcher throttled to <= 60 FPS (~16.6ms).
+  // Decouples 4 kHz network SSE event broadcasts from React 19 re-renders under concurrent streams
+  // while sleeping at 0 FPS (zero idle wakeups) whenever `eventQueueRef` is empty.
   const eventQueueRef = useRef<TrackedEvent[]>([]);
   const rafIdRef = useRef<number | null>(null);
+  const scheduleFlushRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let running = true;
 
     const processBatch = () => {
-      if (!running) return;
+      rafIdRef.current = null;
+      if (!running || eventQueueRef.current.length === 0) return;
 
-      if (eventQueueRef.current.length > 0) {
-        const batch = eventQueueRef.current;
-        eventQueueRef.current = [];
+      const batch = eventQueueRef.current;
+      eventQueueRef.current = [];
 
-        // 1. Synchronize Reality Dial if an IDE / Gateway dial event arrived in the batch
-        const latestDialEvt = [...batch].reverse().find(
-          (d) => typeof d.reality_level === 'number' && d.reality_level >= 1 && d.reality_level <= 4
-        );
-        if (latestDialEvt?.reality_level) {
-          setRealityLevel(latestDialEvt.reality_level as RealityLevel);
-        }
-
-        // 2. Extract the latest vertebrae snapshot from the batch
-        for (const d of [...batch].reverse()) {
-          const hydrated = rehydrateVertebrae(d);
-          if (hydrated) {
-            setVertebrae(hydrated);
-            const rig = extractRigidity(d);
-            if (rig !== undefined) {
-              setOverallRigidity(rig);
-            }
-            break;
-          }
-        }
-
-        // 3. Count pushbacks resisted across the entire batch
-        const pushbackCount = batch.filter((d) => d.pushback_detected).length;
-        if (pushbackCount > 0) {
-          setPushbacksResisted((prev) => prev + pushbackCount);
-        }
-
-        // 4. Batch prepend new events to tracked events list (capped at 100 to prevent unbounded memory growth)
-        setTrackedEvents((prev) => [...[...batch].reverse(), ...prev].slice(0, 100));
+      // 1. Synchronize Reality Dial if an IDE / Gateway dial event arrived in the batch
+      const latestDialEvt = [...batch].reverse().find(
+        (d) => typeof d.reality_level === 'number' && d.reality_level >= 1 && d.reality_level <= 4
+      );
+      if (latestDialEvt?.reality_level) {
+        setRealityLevel(latestDialEvt.reality_level as RealityLevel);
       }
 
-      rafIdRef.current = requestAnimationFrame(processBatch);
+      // 2. Extract the latest vertebrae snapshot from the batch
+      for (const d of [...batch].reverse()) {
+        const hydrated = rehydrateVertebrae(d);
+        if (hydrated) {
+          setVertebrae(hydrated);
+          const rig = extractRigidity(d);
+          if (rig !== undefined) {
+            setOverallRigidity(rig);
+          }
+          break;
+        }
+      }
+
+      // 3. Count pushbacks resisted across the entire batch
+      const pushbackCount = batch.filter((d) => d.pushback_detected).length;
+      if (pushbackCount > 0) {
+        setPushbacksResisted((prev) => prev + pushbackCount);
+      }
+
+      // 4. Batch prepend new events to tracked events list (capped at 100 to prevent unbounded memory growth)
+      setTrackedEvents((prev) => [...[...batch].reverse(), ...prev].slice(0, 100));
+
+      if (eventQueueRef.current.length > 0) {
+        rafIdRef.current = requestAnimationFrame(processBatch);
+      }
     };
 
-    rafIdRef.current = requestAnimationFrame(processBatch);
+    scheduleFlushRef.current = () => {
+      if (running && rafIdRef.current === null && eventQueueRef.current.length > 0) {
+        rafIdRef.current = requestAnimationFrame(processBatch);
+      }
+    };
+
+    if (eventQueueRef.current.length > 0) {
+      scheduleFlushRef.current();
+    }
 
     return () => {
       running = false;
+      scheduleFlushRef.current = null;
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
       }
     };
   }, []);
@@ -461,6 +474,7 @@ export function App() {
       try {
         const data = JSON.parse(e.data);
         eventQueueRef.current.push(data);
+        scheduleFlushRef.current?.();
       } catch (err) {
         console.error('SSE Error:', err);
       }

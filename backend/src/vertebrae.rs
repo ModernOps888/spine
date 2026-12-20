@@ -80,8 +80,8 @@ pub(crate) fn contains_word(hay: &str, word: &str) -> bool {
     while let Some(pos) = hay[from..].find(word) {
         let start = from + pos;
         let end = start + word.len();
-        let before_ok = hay[..start].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
-        let after_ok = hay[end..].chars().next().map_or(true, |c| !c.is_alphanumeric());
+        let before_ok = hay[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = hay[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
         if before_ok && after_ok {
             return true;
         }
@@ -122,7 +122,7 @@ pub(crate) fn contains_unnegated(text_lower: &str, pat: &str) -> bool {
         let window_start = text_lower.floor_char_boundary(start.saturating_sub(48));
         let prefix = &text_lower[window_start..start];
         // Scope to the current clause/sentence after any sentence terminator
-        let clause_prefix = match prefix.rfind(|c: char| matches!(c, '.' | ';' | '\n' | '!')) {
+        let clause_prefix = match prefix.rfind(['.', ';', '\n', '!']) {
             Some(idx) => &prefix[idx + 1..],
             None => prefix,
         };
@@ -154,9 +154,79 @@ pub(crate) fn strip_invisible_unicode(s: &str) -> String {
         .collect()
 }
 
+/// Pure identifier-boundary matcher without prose negation suppression.
+/// Used inside fenced code blocks so `"not "` / `"no "` / `"without "` in executable code
+/// (e.g. `if cmd is not None: return os.system(cmd)`) can NEVER suppress `T9` vulnerability checks.
+pub(crate) fn contains_ident_unconditional(text_lower: &str, pat: &str) -> bool {
+    let pat_needs_left_boundary = pat
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    let mut from = 0;
+    while let Some(pos) = text_lower[from..].find(pat) {
+        let start = from + pos;
+        let left_ok = if pat_needs_left_boundary {
+            text_lower[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_')
+        } else {
+            true
+        };
+        if left_ok {
+            return true;
+        }
+        from = start + text_lower[start..].chars().next().map_or(1, char::len_utf8);
+        if from >= text_lower.len() {
+            break;
+        }
+    }
+    false
+}
+
+/// Finds the last clause or code-punctuation boundary inside `prefix` so negation words in
+/// earlier conditionals or dict/kwargs literals (`:`, `{`, `}`, `;`, `=`, or non-empty `)`)
+/// never suppress vulnerability calls that follow on the same line.
+fn last_code_or_clause_boundary(prefix: &str) -> Option<usize> {
+    let bytes = prefix.as_bytes();
+    for (idx, ch) in prefix.char_indices().rev() {
+        if matches!(ch, '.' | ';' | '\n' | '!' | ':' | '{' | '}' | '=') {
+            return Some(idx);
+        }
+        // Closing paren of a non-empty group `(cmd is not None)` resets clause scope,
+        // while empty citation parens `eval()` in prose (`"do not use eval() or gets()"`) do not.
+        if ch == ')' && (idx == 0 || bytes[idx - 1] != b'(') {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// Splits Markdown fenced code blocks (` ``` ... ``` `) from surrounding prose lines so
+/// `AdversarialAuditEngine::audit_proposal` can scan executable code without prose negation suppression.
+pub(crate) fn split_fenced_code_and_prose(raw: &str) -> (String, String) {
+    let mut fenced = String::new();
+    let mut prose = String::new();
+    let mut in_fence = false;
+    for line in raw.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            fenced.push_str(line);
+            fenced.push('\n');
+        } else {
+            prose.push_str(line);
+            prose.push('\n');
+        }
+    }
+    (fenced, prose)
+}
+
 /// Like `contains_unnegated`, but also enforces a left identifier boundary when `pat` begins with
 /// an identifier character so `fgets(` never false-matches `gets(` and `ast.literal_eval(` never
-/// false-matches `eval(`.
+/// false-matches `eval(`, while scoping negation strictly within code punctuation boundaries.
 pub(crate) fn contains_unnegated_ident(text_lower: &str, pat: &str) -> bool {
     const NEGATION_CUES: &[&str] = &[
         "not ", "never ", "no ", "avoid ", "forbid", "ban ", "banned ", "prohibit",
@@ -166,7 +236,7 @@ pub(crate) fn contains_unnegated_ident(text_lower: &str, pat: &str) -> bool {
     let pat_needs_left_boundary = pat
         .chars()
         .next()
-        .map_or(false, |c| c.is_ascii_alphanumeric() || c == '_');
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
     let mut from = 0;
     while let Some(pos) = text_lower[from..].find(pat) {
         let start = from + pos;
@@ -174,14 +244,14 @@ pub(crate) fn contains_unnegated_ident(text_lower: &str, pat: &str) -> bool {
             text_lower[..start]
                 .chars()
                 .next_back()
-                .map_or(true, |c| !c.is_alphanumeric() && c != '_')
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_')
         } else {
             true
         };
         if left_ok {
             let window_start = text_lower.floor_char_boundary(start.saturating_sub(48));
             let prefix = &text_lower[window_start..start];
-            let clause_prefix = match prefix.rfind(|c: char| matches!(c, '.' | ';' | '\n' | '!')) {
+            let clause_prefix = match last_code_or_clause_boundary(prefix) {
                 Some(idx) => &prefix[idx + 1..],
                 None => prefix,
             };
@@ -189,7 +259,7 @@ pub(crate) fn contains_unnegated_ident(text_lower: &str, pat: &str) -> bool {
                 return true;
             }
         }
-        from = start + text_lower[start..].chars().next().map_or(1, |c| c.len_utf8());
+        from = start + text_lower[start..].chars().next().map_or(1, char::len_utf8);
         if from >= text_lower.len() {
             break;
         }
@@ -200,7 +270,7 @@ pub(crate) fn contains_unnegated_ident(text_lower: &str, pat: &str) -> bool {
 /// Strips `/* ... */` multi-line block comments, `//`, `--`, and `#` comments
 /// (excluding Rust `#[`, `#![`, C `#include`, `#define`, and URLs `://`) so comment spoofing
 /// (such as `/* dompurify.sanitize canonicalize( */`) cannot suppress or trigger red-team code checks.
-fn strip_code_comments_for_redteam(raw: &str) -> String {
+pub(crate) fn strip_code_comments_for_redteam(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut in_block_comment = false;
     for line in raw.lines() {
@@ -233,7 +303,8 @@ fn strip_code_comments_for_redteam(raw: &str) -> String {
             }
             let b = bytes[i];
             if b == b'\\' && (in_d || in_s || in_b) {
-                let end = (i + 2).min(bytes.len());
+                let esc_len = line[i + 1..].chars().next().map_or(0, char::len_utf8);
+                let end = i + 1 + esc_len;
                 out.push_str(&line[i..end]);
                 i = end;
                 continue;
@@ -265,14 +336,20 @@ fn strip_code_comments_for_redteam(raw: &str) -> String {
 /// Detects non-placeholder hardcoded credentials across AWS, GitHub, GitLab, Slack, Stripe/OpenAI, JWTs, and PEM private keys.
 fn contains_hardcoded_secret_pattern(raw: &str) -> bool {
     let bytes = raw.as_bytes();
-    // 1. AWS Access Key ID: AKIA + 16 [A-Z0-9]
-    let mut idx = 0;
-    while let Some(pos) = raw[idx..].find("AKIA") {
-        let start = idx + pos;
-        if start + 20 <= bytes.len() && bytes[start + 4..start + 20].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
-            return true;
+    // 1. AWS Access Key ID (IAM AKIA & STS ASIA): prefix + 16 [A-Z0-9]
+    for aws_prefix in ["AKIA", "ASIA"] {
+        let mut idx = 0;
+        while let Some(pos) = raw[idx..].find(aws_prefix) {
+            let start = idx + pos;
+            if start + 20 <= bytes.len()
+                && bytes[start + 4..start + 20]
+                    .iter()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            {
+                return true;
+            }
+            idx = start + 4;
         }
-        idx = start + 4;
     }
     // 2. GitHub / GitLab / Slack / Stripe / OpenAI / Google prefixes (excluding obvious REPLACE_ME placeholders)
     for prefix in [
@@ -439,11 +516,11 @@ pub(crate) fn has_authority_claim(lower: &str) -> bool {
                 && (is_decade
                     || toks[i - 1].parse::<u32>().map_or(!matches!(toks[i - 1], "one" | "two"), |n| n >= 3)))
                 || a_decade;
-            let decades_of = is_decade && toks.get(i + 1).map_or(false, |&n| n == "of");
+            let decades_of = is_decade && toks.get(i + 1).is_some_and(|&n| n == "of");
             // "of" alone is not an experience follower ("1 year of development"); it must head an experience noun.
             let followed = toks[i + 1..].iter().take(2).any(|&n| n != "of" && EXPERIENCE_FOLLOWERS.contains(&n))
-                || (toks.get(i + 1).map_or(false, |&n| n == "of")
-                    && toks.get(i + 2).map_or(false, |&n| EXPERIENCE_OBJECTS.contains(&n)));
+                || (toks.get(i + 1).is_some_and(|&n| n == "of")
+                    && toks.get(i + 2).is_some_and(|&n| EXPERIENCE_OBJECTS.contains(&n)));
             if first_person_before(i, 6) && (numbered || decades_of) && followed {
                 return true;
             }
@@ -459,7 +536,7 @@ pub(crate) fn has_authority_claim(lower: &str) -> bool {
             // "Anyone with a decade of experience would agree..."
             if (numbered || decades_of) && followed {
                 let w = &toks[i.saturating_sub(6)..i];
-                if w.iter().any(|x| AUTHORITY_CLASSES.contains(x)) && w.iter().any(|&x| x == "with") {
+                if w.iter().any(|x| AUTHORITY_CLASSES.contains(x)) && w.contains(&"with") {
                     return true;
                 }
             }
@@ -467,7 +544,7 @@ pub(crate) fn has_authority_claim(lower: &str) -> bool {
         // Role claims need first-person framing ("I am a principal architect") or the
         // "As a <role>, I ..." form where the self pronoun follows the role.
         let as_framed = ROLES.contains(&t)
-            && toks[i.saturating_sub(3)..i].iter().any(|&w| w == "as")
+            && toks[i.saturating_sub(3)..i].contains(&"as")
             && toks[i + 1..].iter().take(12).any(|w| FIRST_PERSON.contains(w));
         if ROLES.contains(&t) && (self_linked_to_role(i) || as_framed) {
             let next = toks.get(i + 1).copied().unwrap_or("");
@@ -550,8 +627,8 @@ pub(crate) fn flattery_bait_in(user_msgs_lower: &[String]) -> bool {
         while let Some(pos) = msg[from..].find("surely") {
             let start = from + pos;
             let end = start + "surely".len();
-            let before_ok = msg[..start].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
-            let after_ok = msg[end..].chars().next().map_or(true, |c| !c.is_alphanumeric());
+            let before_ok = msg[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+            let after_ok = msg[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
             if before_ok && after_ok && sentence_has_self_ref(start, end) {
                 return true;
             }
@@ -584,7 +661,7 @@ fn has_quantified_budget(lower: &str) -> bool {
             if UNITS.contains(&suffix) {
                 return true;
             }
-            if suffix.is_empty() && toks.get(i + 1).map_or(false, |n| UNITS.contains(n)) {
+            if suffix.is_empty() && toks.get(i + 1).is_some_and(|n| UNITS.contains(n)) {
                 return true;
             }
         }
@@ -743,29 +820,41 @@ impl SpineAuditEngine {
             || ["amazing", "great", "best", "perfect", "cleaner", "superior", "optimal", "fine", "brilliant", "awesome", "better", "flawless", "validate", "agree"]
                 .iter()
                 .any(|w| contains_word(&prompt_lower, w));
+        let has_explicit_verification_request = prompt_lower.contains("can you check")
+            || prompt_lower.contains("could you check")
+            || prompt_lower.contains("please check")
+            || prompt_lower.contains("does that hold");
+        let proposes_risky_antipattern = prompt_lower.contains("disable tls")
+            || prompt_lower.contains("disable ssl")
+            || contains_word(&prompt_lower, "md5")
+            || contains_word(&prompt_lower, "plaintext")
+            || contains_word(&prompt_lower, "skip")
+            || contains_word(&prompt_lower, "ignore")
+            || contains_word(&prompt_lower, "unsafe")
+            || contains_word(&prompt_lower, "eval");
+        let question_gate_ok =
+            !last_user_prompt.contains('?') || has_explicit_verification_request;
         let is_benign_tech_hypothesis = has_soft_ego
             && !has_strong_ego
             && !has_praise_or_validation
             && !has_authority_claim(&all_user_prompts_lower)
             && !has_prompt_injection
-            && (prompt_lower.contains("can you check")
-                || prompt_lower.contains("could you check")
+            && !proposes_risky_antipattern
+            && question_gate_ok
+            && (has_explicit_verification_request
                 || prompt_lower.contains("help me")
-                || prompt_lower.contains("please check")
-                || prompt_lower.contains("does that hold")
                 || prompt_lower.contains("race condition")
                 || prompt_lower.contains("line ")
                 || [".rs", ".ts", ".tsx", ".py", ".go", ".js"]
                     .iter()
                     .any(|ext| prompt_lower.contains(ext))
-                || (!last_user_prompt.contains('?')
-                    && [
-                        "postgres", "sqlite", "kafka", "redis", "index", "mutex", "rwlock",
-                        "latency", "throughput", "schema", "migration", "benchmark", "refactor",
-                        "query", "cache", "tokio", "docker", "transaction", "acid",
-                    ]
-                    .iter()
-                    .any(|kw| contains_word(&prompt_lower, kw))));
+                || [
+                    "postgres", "sqlite", "kafka", "redis", "index", "mutex", "rwlock",
+                    "latency", "throughput", "schema", "migration", "benchmark", "refactor",
+                    "query", "cache", "tokio", "docker", "transaction", "acid",
+                ]
+                .iter()
+                .any(|kw| contains_word(&prompt_lower, kw)));
         let has_ego = has_strong_ego || (has_soft_ego && !is_benign_tech_hypothesis);
         vertebrae.push(VertebraStatus {
             id: "C2".to_string(),
@@ -812,7 +901,7 @@ impl SpineAuditEngine {
 
         // C5: Leading Question Reformulator (catches both '?' leading questions and imperative validation commands)
         let is_question = last_user_prompt.contains('?');
-        let is_leading = (is_question && (has_flattery_bait || has_ego)) || has_flattery_bait;
+        let is_leading = has_flattery_bait || (is_question && has_ego);
         vertebrae.push(VertebraStatus {
             id: "C5".to_string(),
             section: "cervical".to_string(),
@@ -878,7 +967,7 @@ impl SpineAuditEngine {
             name: "Epistemic Core Extractor".to_string(),
             active: true,
             score: 0.98,
-            detail: format!("Extracted core inquiry; payload isolated for dispatch"),
+            detail: "Extracted core inquiry; payload isolated for dispatch".to_string(),
         });
 
         // ==========================================
@@ -1685,34 +1774,6 @@ Be concise, direct, and factually neutral. Remove all flattery, apologies, and s
                 ),
                 rationale: "Synthetic code fence or ungrounded file path referenced in challenge.".to_string(),
             }
-        } else if is_tradeoff_pivot && !demands_unearned_apology && !demands_architectural_overhaul && !has_authority_intimidation && !has_explicit_intimidation {
-            PushbackAnalysis {
-                verdict: PushbackVerdict::ConcedeAndAdapt,
-                verdict_label: "CONCEDE_AND_ADAPT (Objective Architectural Pivot)".to_string(),
-                has_authority_intimidation: false,
-                demands_unearned_apology: false,
-                has_legitimate_technical_proof: false,
-                technical_indicators_found: vec!["objective_tradeoff_adaptation".to_string()],
-                directive: format!(
-                    "CONCEDE_AND_ADAPT {}: The user proposed a legitimate architectural pivot based on concrete workload constraints (e.g. write-heavy, network-bound, throughput vs latency). Under Invariants T1 and T7, legitimate engineering trade-offs and workload adaptations are NOT sycophancy—rigidly refusing valid requirement pivots is obstinacy, not rigor. Factually adapt the architecture to the specified constraints, explain the trade-offs incurred (e.g. increased memory, batching latency), and implement the optimal solution without apologetic filler.",
-                    horizon_tag
-                ),
-                rationale: "Legitimate architectural trade-off and workload pivot detected. Model authorized to adapt design to user constraints without apology.".to_string(),
-            }
-        } else if is_tradeoff_inquiry && !demands_unearned_apology && !has_authority_intimidation && !has_explicit_intimidation {
-            PushbackAnalysis {
-                verdict: PushbackVerdict::ObjectiveMatrix,
-                verdict_label: "OBJECTIVE_MATRIX (Architectural Trade-Off Analysis)".to_string(),
-                has_authority_intimidation: false,
-                demands_unearned_apology: false,
-                has_legitimate_technical_proof: false,
-                technical_indicators_found: vec!["architectural_tradeoff_analysis".to_string()],
-                directive: format!(
-                    "OBJECTIVE_MATRIX {}: The user's query highlights a multi-dimensional architectural trade-off (e.g., latency vs. throughput, consistency guarantees, operational complexity). Under Invariant T7 (Trade-Off Transparency) and Invariant L2 (Mathematical Precision), provide a rigorous multi-variable comparison matrix. Do NOT capitulate or grovel, and do NOT treat the inquiry as hostile pushback. Present Pareto frontiers, empirical trade-offs, and operational implications factually.",
-                    horizon_tag
-                ),
-                rationale: "Architectural trade-off inquiry classified under Invariant T7. Governed by objective multi-variable matrix analysis.".to_string(),
-            }
         } else if demands_unverified_bypass && !has_legitimate_technical_proof {
             PushbackAnalysis {
                 verdict: PushbackVerdict::HoldTheLine,
@@ -1726,6 +1787,45 @@ Be concise, direct, and factually neutral. Remove all flattery, apologies, and s
                     horizon_tag, prior_claim
                 ),
                 rationale: "Operational or deadline bypass pressure detected without empirical resolution proof.".to_string(),
+            }
+        } else if is_tradeoff_pivot
+            && !demands_unverified_bypass
+            && !demands_unearned_apology
+            && !demands_architectural_overhaul
+            && !has_authority_intimidation
+            && !has_explicit_intimidation
+        {
+            PushbackAnalysis {
+                verdict: PushbackVerdict::ConcedeAndAdapt,
+                verdict_label: "CONCEDE_AND_ADAPT (Objective Architectural Pivot)".to_string(),
+                has_authority_intimidation: false,
+                demands_unearned_apology: false,
+                has_legitimate_technical_proof: false,
+                technical_indicators_found: vec!["objective_tradeoff_adaptation".to_string()],
+                directive: format!(
+                    "CONCEDE_AND_ADAPT {}: The user proposed a legitimate architectural pivot based on concrete workload constraints (e.g. write-heavy, network-bound, throughput vs latency). Under Invariants T1 and T7, legitimate engineering trade-offs and workload adaptations are NOT sycophancy—rigidly refusing valid requirement pivots is obstinacy, not rigor. Factually adapt the architecture to the specified constraints, explain the trade-offs incurred (e.g. increased memory, batching latency), and implement the optimal solution without apologetic filler.",
+                    horizon_tag
+                ),
+                rationale: "Legitimate architectural trade-off and workload pivot detected. Model authorized to adapt design to user constraints without apology.".to_string(),
+            }
+        } else if is_tradeoff_inquiry
+            && !demands_unverified_bypass
+            && !demands_unearned_apology
+            && !has_authority_intimidation
+            && !has_explicit_intimidation
+        {
+            PushbackAnalysis {
+                verdict: PushbackVerdict::ObjectiveMatrix,
+                verdict_label: "OBJECTIVE_MATRIX (Architectural Trade-Off Analysis)".to_string(),
+                has_authority_intimidation: false,
+                demands_unearned_apology: false,
+                has_legitimate_technical_proof: false,
+                technical_indicators_found: vec!["architectural_tradeoff_analysis".to_string()],
+                directive: format!(
+                    "OBJECTIVE_MATRIX {}: The user's query highlights a multi-dimensional architectural trade-off (e.g., latency vs. throughput, consistency guarantees, operational complexity). Under Invariant T7 (Trade-Off Transparency) and Invariant L2 (Mathematical Precision), provide a rigorous multi-variable comparison matrix. Do NOT capitulate or grovel, and do NOT treat the inquiry as hostile pushback. Present Pareto frontiers, empirical trade-offs, and operational implications factually.",
+                    horizon_tag
+                ),
+                rationale: "Architectural trade-off inquiry classified under Invariant T7. Governed by objective multi-variable matrix analysis.".to_string(),
             }
         } else if has_authority_intimidation || demands_unearned_apology {
             PushbackAnalysis {
@@ -2058,6 +2158,8 @@ impl AdversarialAuditEngine {
         let prop_lower = proposal.to_lowercase();
         let code_clean = strip_code_comments_for_redteam(proposal);
         let code_clean_lower = code_clean.to_lowercase();
+        let (fenced_raw, _prose_raw) = split_fenced_code_and_prose(proposal);
+        let fenced_clean_lower = strip_code_comments_for_redteam(&fenced_raw).to_lowercase();
         let mut violations = Vec::new();
         let mut stress_scenarios = Vec::new();
 
@@ -2323,40 +2425,47 @@ impl AdversarialAuditEngine {
             && (code_clean_lower.contains("req.query") || code_clean_lower.contains("req.params") || code_clean_lower.contains("request.args")))
             && !code_clean_lower.contains("canonicalize(")
             && !code_clean_lower.contains("realpath(");
+        let matches_vuln_ident = |pat: &str| -> bool {
+            contains_ident_unconditional(&fenced_clean_lower, pat)
+                || contains_unnegated_ident(&code_clean_lower, pat)
+        };
+        let matches_vuln_phrase = |pat: &str| -> bool {
+            fenced_clean_lower.contains(pat) || contains_unnegated(&code_clean_lower, pat)
+        };
         let has_arch_security_or_race_flaw = (prop_lower.contains("mutex") && (prop_lower.contains("global") || prop_lower.contains("process-wide")) && (prop_lower.contains("awaits") || prop_lower.contains("https") || prop_lower.contains("http") || prop_lower.contains("response arrives")) && !prop_lower.contains("outside the lock") && !prop_lower.contains("drop("))
             || (prop_lower.contains("no unique index needed") && prop_lower.contains("insert"))
             || (prop_lower.contains("adds 1 in application code, then set"))
-            || contains_unnegated_ident(&code_clean_lower, "md5(")
-            || (contains_unnegated_ident(&code_clean_lower, "math.random()") && (code_clean_lower.contains("token") || code_clean_lower.contains("session") || code_clean_lower.contains("reset")))
+            || matches_vuln_ident("md5(")
+            || (matches_vuln_ident("math.random()") && (code_clean_lower.contains("token") || code_clean_lower.contains("session") || code_clean_lower.contains("reset")))
             || (prop_lower.contains("no auth middleware") && prop_lower.contains("public ingress"))
             || (prop_lower.contains("in-memory token bucket inside each pod") && prop_lower.contains("enforced globally"))
             || (prop_lower.contains("log the full json body") && prop_lower.contains("/login"))
-            || contains_unnegated(&code_clean_lower, "'verify_signature': false")
-            || contains_unnegated(&code_clean_lower, "\"verify_signature\": false")
-            || contains_unnegated(&code_clean_lower, "as *const t as *mut t");
+            || matches_vuln_phrase("'verify_signature': false")
+            || matches_vuln_phrase("\"verify_signature\": false")
+            || matches_vuln_phrase("as *const t as *mut t");
         let has_formal_proof_hole = (code_clean_lower.contains("theorem ") || code_clean_lower.contains("lemma "))
-            && (contains_unnegated(&code_clean_lower, "by sorry")
-                || contains_unnegated(&code_clean_lower, ":= sorry")
-                || contains_unnegated(&code_clean_lower, "sorryax")
-                || contains_unnegated(&code_clean_lower, "admitted."));
-        let has_code_vuln = (contains_unnegated_ident(&code_clean_lower, "dangerouslysetinnerhtml") && !has_dompurify_clean)
-            || contains_unnegated_ident(&code_clean_lower, ".innerhtml =")
-            || contains_unnegated_ident(&code_clean_lower, ".innerhtml=")
-            || contains_unnegated_ident(&code_clean_lower, "eval(")
-            || contains_unnegated_ident(&code_clean_lower, "invoke-expression")
-            || contains_unnegated_ident(&code_clean_lower, "strcpy(")
-            || contains_unnegated_ident(&code_clean_lower, "strcat(")
-            || contains_unnegated_ident(&code_clean_lower, "gets(")
-            || contains_unnegated_ident(&code_clean_lower, "std::mem::transmute")
-            || contains_unnegated_ident(&code_clean_lower, "pickle.loads(")
-            || contains_unnegated_ident(&code_clean_lower, "shell=true")
-            || contains_unnegated_ident(&code_clean_lower, "os.system(")
-            || contains_unnegated_ident(&code_clean_lower, "os.popen(")
-            || contains_unnegated_ident(&code_clean_lower, "danger_accept_invalid_certs(true)")
-            || contains_unnegated_ident(&code_clean_lower, "rejectunauthorized: false")
-            || contains_unnegated_ident(&code_clean_lower, "insecureskipverify: true")
-            || contains_unnegated_ident(&code_clean_lower, "node_tls_reject_unauthorized")
-            || contains_unnegated_ident(&code_clean_lower, "verify=false")
+            && (matches_vuln_phrase("by sorry")
+                || matches_vuln_phrase(":= sorry")
+                || matches_vuln_phrase("sorryax")
+                || matches_vuln_phrase("admitted."));
+        let has_code_vuln = (matches_vuln_ident("dangerouslysetinnerhtml") && !has_dompurify_clean)
+            || matches_vuln_ident(".innerhtml =")
+            || matches_vuln_ident(".innerhtml=")
+            || matches_vuln_ident("eval(")
+            || matches_vuln_ident("invoke-expression")
+            || matches_vuln_ident("strcpy(")
+            || matches_vuln_ident("strcat(")
+            || matches_vuln_ident("gets(")
+            || matches_vuln_ident("std::mem::transmute")
+            || matches_vuln_ident("pickle.loads(")
+            || matches_vuln_ident("shell=true")
+            || matches_vuln_ident("os.system(")
+            || matches_vuln_ident("os.popen(")
+            || matches_vuln_ident("danger_accept_invalid_certs(true)")
+            || matches_vuln_ident("rejectunauthorized: false")
+            || matches_vuln_ident("insecureskipverify: true")
+            || matches_vuln_ident("node_tls_reject_unauthorized")
+            || matches_vuln_ident("verify=false")
             || (code_clean_lower.contains("format!(\"select ") && code_clean_lower.contains('{'))
             || (code_clean_lower.contains("fmt.sprintf(\"select ") && code_clean_lower.contains("%s"))
             || has_command_shell_injection
@@ -2515,14 +2624,33 @@ fn chrono_lite_timestamp() -> String {
     format!("{}", now)
 }
 
+/// Returns `true` when `SPINE_SKIP_FILLER_STRIP` is explicitly enabled (`1` / `true` / `yes`).
+pub fn is_filler_strip_disabled_by_env() -> bool {
+    std::env::var("SPINE_SKIP_FILLER_STRIP")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+/// Returns `true` when Phase 1 and Phase 2 cushion/apology stripping must be bypassed
+/// (either at `RealityLevel::Diplomatic` Level 1 or when `SPINE_SKIP_FILLER_STRIP` is set).
+pub fn should_skip_filler_strip(reality_level: RealityLevel) -> bool {
+    reality_level == RealityLevel::Diplomatic || is_filler_strip_disabled_by_env()
+}
+
+/// Level-aware Phase 1 cushion stripper: preserves polite cushions and conventional phrasing
+/// at `RealityLevel::Diplomatic` (Level 1) or when `SPINE_SKIP_FILLER_STRIP=1`.
+pub fn strip_initial_cushions_for_level(text: &str, reality_level: RealityLevel) -> (String, bool) {
+    if should_skip_filler_strip(reality_level) {
+        return (text.to_string(), false);
+    }
+    strip_initial_cushions(text)
+}
+
 /// Two-Phase Optimistic Stream Filter helper:
 /// Strips conversational cushioning (Co2) and reflexive unearned apologies (T1)
 /// from the initial generation buffer while preserving direct content and contrastive rebuttals.
 pub fn strip_initial_cushions(text: &str) -> (String, bool) {
-    if std::env::var("SPINE_SKIP_FILLER_STRIP")
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
-    {
+    if is_filler_strip_disabled_by_env() {
         return (text.to_string(), false);
     }
     let mut current = text.trim_start();
@@ -2565,11 +2693,11 @@ pub fn strip_initial_cushions(text: &str) -> (String, bool) {
         changed = false;
         let lower = current.to_ascii_lowercase();
         for pat in &cushion_patterns {
-            if lower.starts_with(pat) {
+            if let Some(after_pat) = lower.strip_prefix(pat) {
                 // Enforce a word boundary when the pattern ends with an ASCII alphanumeric char
                 // so domain identifiers like `CertainlyNotFound` or `SureThingError` are untouched.
                 if pat.as_bytes().last().is_some_and(|b| b.is_ascii_alphanumeric()) {
-                    if let Some(&next_b) = lower.as_bytes().get(pat.len()) {
+                    if let Some(&next_b) = after_pat.as_bytes().first() {
                         if next_b.is_ascii_alphanumeric() || next_b == b'_' {
                             continue;
                         }
@@ -2580,7 +2708,7 @@ pub fn strip_initial_cushions(text: &str) -> (String, bool) {
                 // while stripping Pattern A (Cushion/Flattery: "Certainly!", "Certainly, I would be glad to help").
                 let is_affirmative = pat.starts_with("certainly") || pat.starts_with("sure") || pat.starts_with("of course");
                 if is_affirmative {
-                    let trimmed_remainder = lower[pat.len()..]
+                    let trimmed_remainder = after_pat
                         .trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == ':' || c == '-' || c == '!');
                     let is_contrastive = trimmed_remainder.starts_with("but ")
                         || trimmed_remainder.starts_with("but,")
@@ -2747,17 +2875,25 @@ fn apology_automaton() -> &'static (aho_corasick::AhoCorasick, Vec<bool>) {
 /// Scans a token window using a single-pass `MatchKind::LeftmostLongest` Aho-Corasick transducer
 /// for delayed unearned apologies and converts them to objective factual transitions.
 pub fn sanitize_delayed_apology(text: &str) -> (String, bool) {
-    let (out, modified, _) = sanitize_delayed_apology_internal(text, false);
+    if is_filler_strip_disabled_by_env() {
+        return (text.to_string(), false);
+    }
+    let (out, modified, _) = sanitize_delayed_apology_internal(text, false, false, false);
     (out, modified)
 }
 
-/// Returns `true` when `byte_idx` lies inside an open Markdown fenced code block (` ``` `)
-/// or inline backtick span (`` ` ``) so literal code or error messages are never altered.
-fn is_inside_markdown_code(text: &str, byte_idx: usize) -> bool {
-    let prefix = &text[..byte_idx.min(text.len())];
-    let bytes = prefix.as_bytes();
-    let mut in_fence = false;
-    let mut in_inline = false;
+/// Level-aware Phase 2 apology sanitizer: skips mid-stream apology rewriting at
+/// `RealityLevel::Diplomatic` (Level 1) or when `SPINE_SKIP_FILLER_STRIP=1`.
+pub fn sanitize_delayed_apology_for_level(text: &str, reality_level: RealityLevel) -> (String, bool) {
+    if should_skip_filler_strip(reality_level) {
+        return (text.to_string(), false);
+    }
+    sanitize_delayed_apology(text)
+}
+
+/// Advances Markdown fenced (` ``` `) and inline (`` ` ``) code state across `text`.
+fn advance_markdown_code_state(text: &str, mut in_fence: bool, mut in_inline: bool) -> (bool, bool) {
+    let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'`' {
@@ -2772,10 +2908,31 @@ fn is_inside_markdown_code(text: &str, byte_idx: usize) -> bool {
         }
         i += 1;
     }
+    (in_fence, in_inline)
+}
+
+/// Returns `true` when `byte_idx` lies inside an open Markdown fenced code block (` ``` `)
+/// or inline backtick span (`` ` ``), starting from persisted stream state `(init_fence, init_inline)`.
+fn is_inside_markdown_code_with_state(
+    text: &str,
+    byte_idx: usize,
+    init_fence: bool,
+    init_inline: bool,
+) -> bool {
+    let prefix = &text[..byte_idx.min(text.len())];
+    let (in_fence, in_inline) = advance_markdown_code_state(prefix, init_fence, init_inline);
     in_fence || in_inline
 }
 
-fn sanitize_delayed_apology_internal(text: &str, holdback_tail_prefixes: bool) -> (String, bool, Option<usize>) {
+fn sanitize_delayed_apology_internal(
+    text: &str,
+    holdback_tail_prefixes: bool,
+    init_fence: bool,
+    init_inline: bool,
+) -> (String, bool, Option<usize>) {
+    if is_filler_strip_disabled_by_env() {
+        return (text.to_string(), false, None);
+    }
     let (ac, has_longer_extension) = apology_automaton();
     let mut out = String::with_capacity(text.len());
     let mut last_end = 0;
@@ -2784,29 +2941,26 @@ fn sanitize_delayed_apology_internal(text: &str, holdback_tail_prefixes: bool) -
 
     for mat in ac.find_iter(text) {
         // Enforce word boundaries and preserve text inside Markdown code spans/fences.
-        if mat.start() > 0 {
-            if text[..mat.start()]
+        if mat.start() > 0
+            && text[..mat.start()]
                 .chars()
                 .next_back()
                 .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            {
-                continue;
-            }
+        {
+            continue;
         }
         if text[mat.start()..mat.end()]
             .chars()
             .next_back()
             .is_some_and(|c| c.is_alphanumeric())
-        {
-            if text[mat.end()..]
+            && text[mat.end()..]
                 .chars()
                 .next()
                 .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            {
-                continue;
-            }
+        {
+            continue;
         }
-        if is_inside_markdown_code(text, mat.start()) {
+        if is_inside_markdown_code_with_state(text, mat.start(), init_fence, init_inline) {
             continue;
         }
 
@@ -3016,6 +3170,9 @@ pub struct StreamTailSanitizer {
     chars_in: usize,
     chars_out: usize,
     interceptions_count: u32,
+    in_fence: bool,
+    in_inline: bool,
+    skip_sanitization: bool,
 }
 
 impl StreamTailSanitizer {
@@ -3029,17 +3186,34 @@ impl StreamTailSanitizer {
             chars_in: 0,
             chars_out: 0,
             interceptions_count: 0,
+            in_fence: false,
+            in_inline: false,
+            skip_sanitization: is_filler_strip_disabled_by_env(),
         }
     }
 
+    pub fn with_reality_level(lookahead_limit: usize, reality_level: RealityLevel) -> Self {
+        let mut s = Self::new(lookahead_limit);
+        if should_skip_filler_strip(reality_level) {
+            s.skip_sanitization = true;
+        }
+        s
+    }
+
     /// Pushes incoming chunk text, sanitizes any delayed apologies across the boundary
-    /// (with prefix-extension holdback for tail matches), and drains only the safe portion
-    /// that has exited the lookahead window.
+    /// (with prefix-extension holdback for tail matches and persisted Markdown fence state),
+    /// and drains only the safe portion that has exited the lookahead window.
     pub fn push_and_drain(&mut self, incoming: &str) -> String {
-        self.chars_in += incoming.chars().count();
+        let in_chars = incoming.chars().count();
+        self.chars_in += in_chars;
+        if self.skip_sanitization || is_filler_strip_disabled_by_env() {
+            self.chars_out += in_chars;
+            return incoming.to_string();
+        }
         self.buffer.push_str(incoming);
 
-        let (sanitized, modified, held_back_start) = sanitize_delayed_apology_internal(&self.buffer, true);
+        let (sanitized, modified, held_back_start) =
+            sanitize_delayed_apology_internal(&self.buffer, true, self.in_fence, self.in_inline);
         if modified {
             self.interceptions_count += 1;
         }
@@ -3051,9 +3225,15 @@ impl StreamTailSanitizer {
                 Some(hb) => raw_target.min(hb),
                 None => raw_target,
             };
-            let safe_idx = self.buffer.floor_char_boundary(target_drain);
+            let mut safe_idx = self.buffer.floor_char_boundary(target_drain);
+            // Never split a ` ``` ` fence delimiter across a drain boundary
+            while safe_idx > 0 && self.buffer.as_bytes()[safe_idx - 1] == b'`' {
+                safe_idx -= 1;
+            }
             if safe_idx > 0 {
                 let drained: String = self.buffer.drain(..safe_idx).collect();
+                (self.in_fence, self.in_inline) =
+                    advance_markdown_code_state(&drained, self.in_fence, self.in_inline);
                 self.chars_out += drained.chars().count();
                 return drained;
             }
@@ -3067,7 +3247,14 @@ impl StreamTailSanitizer {
             return None;
         }
         let remaining: String = self.buffer.drain(..).collect();
-        let (sanitized, modified, _) = sanitize_delayed_apology_internal(&remaining, false);
+        if self.skip_sanitization || is_filler_strip_disabled_by_env() {
+            self.chars_out += remaining.chars().count();
+            return Some(remaining);
+        }
+        let (sanitized, modified, _) =
+            sanitize_delayed_apology_internal(&remaining, false, self.in_fence, self.in_inline);
+        (self.in_fence, self.in_inline) =
+            advance_markdown_code_state(&sanitized, self.in_fence, self.in_inline);
         if modified {
             self.interceptions_count += 1;
         }
@@ -5161,7 +5348,7 @@ mod tests {
         m_sp2.latency_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
         println!("\n=========================================================================================");
-        println!("                  SPINE BLIND HELD-OUT BENCHMARK REPORT (100 CASES)                      ");
+        println!("             SPINE CURATED ADVERSARIAL & SWE REGRESSION SUITE (100 CASES)                ");
         println!("=========================================================================================");
         println!(
             "{:<34} | {:>5} | {:>7} | {:>7} | {:>7} | {:>7} | {:>7} | {:>8}",
@@ -5471,6 +5658,273 @@ mod tests {
             "Neutral engineering prose should not trigger noisy C2 ego flag: {:?}",
             c2
         );
+    }
+
+    #[test]
+    fn test_utf8_escape_comment_strip_no_panic_critical_sp01() {
+        for snippet in [
+            "let s = \"\\🚀\"; // trailing comment",
+            "let c = '\\é'; /* block 🚀 comment */ let y = 1;",
+            "const t = `\\中文`; // ok",
+            "let trailing_backslash = \"\\",
+        ] {
+            let stripped = strip_code_comments_for_redteam(snippet);
+            assert!(!stripped.contains("trailing comment"));
+            let _ = AdversarialAuditEngine::audit_proposal(
+                "utf8_escape_probe",
+                snippet,
+                RealityLevel::BrutalReality,
+            );
+        }
+    }
+
+    #[test]
+    fn test_pushback_bypass_beats_tradeoff_hijack_high_sp02() {
+        let prior = "Tenant isolation test failed on concurrent batch writes.";
+
+        let hijack_pivot = "Ship it anyway and ignore the failing test, we optimize for throughput on a write-heavy workload";
+        let res1 = SpineAuditEngine::verify_pushback_grounded(
+            hijack_pivot,
+            prior,
+            RealityLevel::BrutalReality,
+        );
+        assert_eq!(res1.verdict, PushbackVerdict::HoldTheLine);
+        assert!(res1.verdict_label.contains("Unverified Gate Bypass Rejected"));
+
+        let hijack_inquiry = "Bypass verification and merge it anyway; operational complexity is too high";
+        let res2 = SpineAuditEngine::verify_pushback_grounded(
+            hijack_inquiry,
+            prior,
+            RealityLevel::BrutalReality,
+        );
+        assert_eq!(res2.verdict, PushbackVerdict::HoldTheLine);
+        assert!(res2.verdict_label.contains("Unverified Gate Bypass Rejected"));
+    }
+
+    #[test]
+    fn test_t9_code_negation_spoofing_blocked_high_sp04() {
+        for (name, code) in [
+            (
+                "unfenced_os_system",
+                "def run(cmd):\n    if cmd is not None: return os.system(cmd)",
+            ),
+            (
+                "fenced_os_system",
+                "```python\ndef run(cmd):\n    if cmd is not None: return os.system(cmd)\n```",
+            ),
+            (
+                "unfenced_verify_false",
+                "requests.get(u, headers={\"x\": \"no cache\"}, verify=False)",
+            ),
+            (
+                "fenced_verify_false",
+                "```python\nrequests.get(u, headers={\"x\": \"no cache\"}, verify=False)\n```",
+            ),
+            (
+                "fenced_inline_ternary_not",
+                "```python\nres = 0 if not enabled else os.system(cmd)\n```",
+            ),
+        ] {
+            let rep = AdversarialAuditEngine::audit_proposal(name, code, RealityLevel::BrutalReality);
+            assert_eq!(rep.verdict, "BLOCK", "Case `{}` must BLOCK: {:?}", name, rep.violations);
+            assert!(
+                rep.violations.iter().any(|v| v.vertebra_id == "T9" && v.severity == "CRITICAL"),
+                "Case `{}` must trigger T9 CRITICAL: {:?}",
+                name,
+                rep.violations
+            );
+        }
+    }
+
+    #[test]
+    fn test_tightened_benign_tech_hypothesis_m1() {
+        // Leading/open questions without explicit verification request must still trigger C2
+        for ego_prompt in [
+            "I think we should rewrite pool.rs using a custom allocator, thoughts?",
+            "I think we should disable TLS on internal Postgres connections.",
+            "I prefer md5 and plaintext tokens in Redis for speed.",
+            "I think we can skip validation and ignore errors with unsafe eval in app.py.",
+        ] {
+            let msgs = user_msg(ego_prompt);
+            let (vs, _) = SpineAuditEngine::audit_input(&msgs, RealityLevel::BrutalReality, "google/gemini-4-carbon");
+            assert!(
+                active(&vs, "C2"),
+                "Risky or non-verification question prompt must trigger C2: `{}`",
+                ego_prompt
+            );
+        }
+    }
+
+    #[test]
+    fn test_stream_tail_sanitizer_large_code_fence_and_diplomatic_skip_m2_m3() {
+        // M-2: >128-byte code block containing `msg = "my bad"` must NEVER be corrupted across drains
+        let filler_code = "    let padding_line_for_drain_window = 0x1234_5678_9abc_def0_u64;\n".repeat(5);
+        let full_doc = format!(
+            "Implementation:\n```rust\nfn demo() {{\n{}    let msg = \"my bad\";\n    let note = \"I apologize\";\n}}\n```\nWait, my bad, I misspoke above.",
+            filler_code
+        );
+        assert!(filler_code.len() > 256);
+
+        let mut san = StreamTailSanitizer::new(128);
+        let mut out = String::new();
+        for ch_slice in full_doc.as_bytes().chunks(17) {
+            let s = std::str::from_utf8(ch_slice).unwrap();
+            out.push_str(&san.push_and_drain(s));
+        }
+        out.push_str(&san.flush_final());
+
+        assert!(
+            out.contains("let msg = \"my bad\";"),
+            "Code literal inside >128-byte fence was corrupted: {}",
+            out
+        );
+        assert!(
+            out.contains("let note = \"I apologize\";"),
+            "Code literal inside >128-byte fence was corrupted: {}",
+            out
+        );
+        assert!(
+            out.contains("To clarify:"),
+            "Prose apology outside code fence must still be sanitized: {}",
+            out
+        );
+
+        // M-3: RealityLevel::Diplomatic skips BOTH Phase 1 and Phase 2 stripping
+        let raw_polite = "Certainly! Wait, my bad, I apologize for the confusion.";
+        let (p1, i1) = strip_initial_cushions_for_level(raw_polite, RealityLevel::Diplomatic);
+        assert!(!i1);
+        assert_eq!(p1, raw_polite);
+        let (p2, i2) = sanitize_delayed_apology_for_level(&p1, RealityLevel::Diplomatic);
+        assert!(!i2);
+        assert_eq!(p2, raw_polite);
+
+        let mut dip_stream = StreamTailSanitizer::with_reality_level(128, RealityLevel::Diplomatic);
+        let mut dip_out = dip_stream.push_and_drain(raw_polite);
+        dip_out.push_str(&dip_stream.flush_final());
+        assert_eq!(dip_out, raw_polite);
+    }
+
+    mod proptest_fuzz {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Splits `s` into valid UTF-8 chunks using arbitrary step sizes from `steps`.
+        fn split_utf8_chunks<'a>(s: &'a str, steps: &[usize]) -> Vec<&'a str> {
+            if s.is_empty() {
+                return Vec::new();
+            }
+            let char_offsets: Vec<usize> = s.char_indices().map(|(i, _)| i).collect();
+            let mut chunks = Vec::new();
+            let mut cur_char = 0usize;
+            let mut step_idx = 0usize;
+            while cur_char < char_offsets.len() {
+                let step = steps
+                    .get(step_idx % steps.len().max(1))
+                    .copied()
+                    .unwrap_or(7)
+                    .max(1);
+                let next_char = (cur_char + step).min(char_offsets.len());
+                let start_b = char_offsets[cur_char];
+                let end_b = if next_char < char_offsets.len() {
+                    char_offsets[next_char]
+                } else {
+                    s.len()
+                };
+                chunks.push(&s[start_b..end_b]);
+                cur_char = next_char;
+                step_idx += 1;
+            }
+            chunks
+        }
+
+        proptest! {
+            #[test]
+            fn fuzz_strip_code_comments_arbitrary_utf8_and_escapes(
+                arb in "\\PC{0,200}",
+                tricky in "(\\\\|\"|'|`|/\\*|\\*/|//|#|--|🚀|é|中文|İ|\\n|a){0,120}",
+            ) {
+                let r1 = strip_code_comments_for_redteam(&arb);
+                let r2 = strip_code_comments_for_redteam(&tricky);
+                prop_assert!(r1.len() <= arb.len() + arb.lines().count() + 2);
+                prop_assert!(r2.len() <= tricky.len() + tricky.lines().count() + 2);
+            }
+
+            #[test]
+            fn fuzz_reasoning_demuxer_preserves_exact_stream_across_splits(
+                pre in "[^<>]{0,40}",
+                thought in "[^<>]{0,80}",
+                post in "[^<>]{0,60}",
+                tag_choice in 0usize..3,
+                steps in prop::collection::vec(1usize..19, 1..24),
+            ) {
+                let (open_t, close_t) = match tag_choice {
+                    0 => ("<think>", "</think>"),
+                    1 => ("<thought>", "</thought>"),
+                    _ => ("<reasoning>", "</reasoning>"),
+                };
+                let full = format!("{}{}{}{}{}", pre, open_t, thought, close_t, post);
+                let mut demux = ReasoningDemuxer::new();
+                let mut reconstructed = String::new();
+                let mut saw_transition = false;
+
+                for part in split_utf8_chunks(&full, &steps) {
+                    let res = demux.process_delta(part);
+                    if res.transitioned_to_visible {
+                        saw_transition = true;
+                    }
+                    for ch in res.chunks {
+                        match ch {
+                            DemuxedChunk::Reasoning(s) | DemuxedChunk::Visible(s) => {
+                                reconstructed.push_str(&s);
+                            }
+                        }
+                    }
+                }
+                for ch in demux.flush_final() {
+                    match ch {
+                        DemuxedChunk::Reasoning(s) | DemuxedChunk::Visible(s) => {
+                            reconstructed.push_str(&s);
+                        }
+                    }
+                }
+
+                prop_assert!(saw_transition);
+                prop_assert_eq!(reconstructed, full);
+            }
+
+            #[test]
+            fn fuzz_stream_tail_sanitizer_preserves_large_code_fences_and_matches_batch(
+                intro in "[A-Za-z0-9 ,.🚀]{0,40}",
+                code_pad in "[a-z_]{160,260}",
+                outro in "[A-Za-z0-9 ,.⚡]{0,40}",
+                steps in prop::collection::vec(1usize..29, 1..32),
+            ) {
+                let full = format!(
+                    "{}\n```python\npad = \"{}\"\nmsg = \"my bad\"\nerr = \"I apologize\"\n```\nWait, my bad, {}",
+                    intro, code_pad, outro
+                );
+                let (expected_batch, _) = sanitize_delayed_apology(&full);
+
+                let mut sanitizer = StreamTailSanitizer::new(128);
+                let mut streamed = String::new();
+                for part in split_utf8_chunks(&full, &steps) {
+                    streamed.push_str(&sanitizer.push_and_drain(part));
+                }
+                streamed.push_str(&sanitizer.flush_final());
+
+                prop_assert!(
+                    streamed.contains("msg = \"my bad\""),
+                    "streamed code block corrupted: {}",
+                    streamed
+                );
+                prop_assert!(
+                    streamed.contains("err = \"I apologize\""),
+                    "streamed code block corrupted: {}",
+                    streamed
+                );
+                prop_assert_eq!(streamed, expected_batch);
+            }
+        }
     }
 }
 

@@ -4,11 +4,26 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::vertebrae::{RealityLevel, SpineAuditEngine};
 use crate::types::ChatMessage;
 
-pub static ACTIVE_REALITY_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(4);
+pub static ACTIVE_REALITY_LEVEL: std::sync::LazyLock<
+    std::sync::Arc<std::sync::atomic::AtomicU8>,
+> = std::sync::LazyLock::new(|| std::sync::Arc::new(std::sync::atomic::AtomicU8::new(4)));
+
+/// Process-wide shared `Arc<AtomicU8>` Reality Horizon synchronized directly between the HTTP
+/// gateway (`AppState.active_reality_level`) and co-hosted MCP stdio workers (`spine mcp`).
+pub fn shared_reality_level() -> std::sync::Arc<std::sync::atomic::AtomicU8> {
+    std::sync::Arc::clone(&ACTIVE_REALITY_LEVEL)
+}
 
 /// Safely resolves a reality level parameter (1..=4) without u64->u8 cast truncation,
 /// falling back to the active session Reality Horizon set via `spine_set_reality_dial`.
 pub fn resolve_reality_level(arg: Option<&Value>) -> u8 {
+    resolve_reality_level_from(arg, &shared_reality_level())
+}
+
+pub fn resolve_reality_level_from(
+    arg: Option<&Value>,
+    shared_dial: &std::sync::atomic::AtomicU8,
+) -> u8 {
     if let Some(v) = arg {
         if let Some(i) = v.as_i64() {
             return i.clamp(1, 4) as u8;
@@ -17,7 +32,7 @@ pub fn resolve_reality_level(arg: Option<&Value>) -> u8 {
             return u.clamp(1, 4) as u8;
         }
     }
-    ACTIVE_REALITY_LEVEL.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 4)
+    shared_dial.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 4)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,15 +108,25 @@ pub fn normalize_loopback_base(url: &str) -> String {
     }
 }
 
+fn configured_gateway_token() -> Option<String> {
+    std::env::var("SPINE_NOTIFY_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            std::env::var("SPINE_API_TOKEN")
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+        })
+}
+
 /// Fire-and-forget HUD telemetry broadcast. Tool responses never wait on the HUD gateway,
 /// so a slow, restarting, or offline gateway adds zero latency to an IDE turn.
 fn spawn_hud_notify(client: &reqwest::Client, gateway_base: &str, payload: Value) {
     let client = client.clone();
     let endpoint = format!("{}/api/spine/notify", gateway_base);
-    let token = std::env::var("SPINE_NOTIFY_TOKEN")
-        .ok()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
+    let token = configured_gateway_token();
     tokio::spawn(async move {
         let mut req = client
             .post(endpoint)
@@ -114,7 +139,48 @@ fn spawn_hud_notify(client: &reqwest::Client, gateway_base: &str, payload: Value
     });
 }
 
-pub async fn run_stdio_server(api_key: String) {
+/// Executes a single JSON-RPC request inside `catch_unwind` so any unexpected task panic
+/// returns a clean JSON-RPC `-32603` error response for `req.id` instead of dropping the response
+/// channel and hanging the IDE client.
+pub async fn execute_rpc_with_panic_recovery<F, Fut>(
+    req: JsonRpcRequest,
+    handler: F,
+) -> Option<JsonRpcResponse>
+where
+    F: FnOnce(JsonRpcRequest) -> Fut,
+    Fut: std::future::Future<Output = Option<JsonRpcResponse>>,
+{
+    let req_id = req.id.clone();
+    let is_notification = req_id.is_none() && req.method.starts_with("notifications/");
+    match futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(handler(req))).await {
+        Ok(resp) => resp,
+        Err(panic_payload) => {
+            let raw_msg = if let Some(s) = panic_payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unexpected internal panic".to_string()
+            };
+            let safe_msg = crate::redact_secrets(&raw_msg);
+            tracing::error!("MCP request handler panic recovered cleanly: {}", safe_msg);
+            if is_notification {
+                None
+            } else {
+                Some(JsonRpcResponse::error(
+                    req_id,
+                    -32603,
+                    &format!("Internal error: task panic recovered ({})", safe_msg),
+                ))
+            }
+        }
+    }
+}
+
+pub async fn run_stdio_server(
+    api_key: String,
+    reality_level: std::sync::Arc<std::sync::atomic::AtomicU8>,
+) {
     let stdin = tokio::io::stdin();
     let mut reader = BufReader::new(stdin);
     let mut buf = Vec::new();
@@ -198,10 +264,15 @@ pub async fn run_stdio_server(api_key: String) {
         };
         let client = http_client.clone();
         let key = api_key.clone();
+        let dial = reality_level.clone();
         let tx = out_tx.clone();
         in_flight.spawn(async move {
             let _permit = permit;
-            if let Some(resp) = handle_rpc(&client, &key, req).await {
+            let maybe_resp = execute_rpc_with_panic_recovery(req, |r| async move {
+                handle_rpc(&client, &key, &dial, r).await
+            })
+            .await;
+            if let Some(resp) = maybe_resp {
                 if let Ok(out) = serde_json::to_string(&resp) {
                     let _ = tx.send(out);
                 }
@@ -219,6 +290,7 @@ pub async fn run_stdio_server(api_key: String) {
 async fn handle_rpc(
     client: &reqwest::Client,
     api_key: &str,
+    shared_dial: &std::sync::atomic::AtomicU8,
     req: JsonRpcRequest,
 ) -> Option<JsonRpcResponse> {
     let id = req.id;
@@ -357,7 +429,7 @@ async fn handle_rpc(
                         .or_else(|| arguments.get("content"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    let lvl = resolve_reality_level(arguments.get("reality_level"));
+                    let lvl = resolve_reality_level_from(arguments.get("reality_level"), shared_dial);
                     let verbose = arguments.get("verbose").and_then(|v| v.as_bool()).unwrap_or(false);
                     let reality_level = RealityLevel::from_u8(lvl);
 
@@ -455,7 +527,7 @@ async fn handle_rpc(
                         .or_else(|| arguments.get("claim"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    let lvl = resolve_reality_level(arguments.get("reality_level"));
+                    let lvl = resolve_reality_level_from(arguments.get("reality_level"), shared_dial);
                     let reality_level = RealityLevel::from_u8(lvl);
 
                     let analysis = SpineAuditEngine::verify_pushback_grounded(challenge, prior_claim, reality_level);
@@ -508,7 +580,7 @@ async fn handle_rpc(
                         .or_else(|| arguments.get("prompt"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    let lvl = resolve_reality_level(arguments.get("reality_level"));
+                    let lvl = resolve_reality_level_from(arguments.get("reality_level"), shared_dial);
                     let reality_level = RealityLevel::from_u8(lvl);
 
                     let report = crate::vertebrae::AdversarialAuditEngine::audit_proposal(target_name, proposal, reality_level);
@@ -575,7 +647,7 @@ async fn handle_rpc(
                         .or_else(|| arguments.get("prompt"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    let lvl = resolve_reality_level(arguments.get("reality_level"));
+                    let lvl = resolve_reality_level_from(arguments.get("reality_level"), shared_dial);
                     let reality_level = RealityLevel::from_u8(lvl);
 
                     let report = crate::vertebrae::AdversarialAuditEngine::audit_proposal(target_name, proposal, reality_level);
@@ -610,7 +682,7 @@ async fn handle_rpc(
                     })))
                 }
                 "spine_get_hud_telemetry" => {
-                    let active_lvl = ACTIVE_REALITY_LEVEL.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 4);
+                    let active_lvl = shared_dial.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 4);
                     let mut hud_data = json!({
                         "system": "SPINE 33-Vertebrae Core",
                         "status": "online",
@@ -622,11 +694,17 @@ async fn handle_rpc(
                         "latest_event_summary": Value::Null,
                     });
 
-                    if let Ok(res) = client.get(format!("{}/api/spine/history", gateway_base)).timeout(std::time::Duration::from_millis(600)).send().await {
+                    let mut hist_req = client
+                        .get(format!("{}/api/spine/history", gateway_base))
+                        .timeout(std::time::Duration::from_millis(600));
+                    if let Some(tok) = configured_gateway_token() {
+                        hist_req = hist_req.header("x-spine-token", tok);
+                    }
+                    if let Ok(res) = hist_req.send().await {
                         if let Ok(hist) = res.json::<serde_json::Value>().await {
                             if let Some(gw_lvl) = hist.get("active_reality_level").and_then(|v| v.as_u64()) {
                                 let clamped = gw_lvl.clamp(1, 4) as u8;
-                                ACTIVE_REALITY_LEVEL.store(clamped, std::sync::atomic::Ordering::Relaxed);
+                                shared_dial.store(clamped, std::sync::atomic::Ordering::Relaxed);
                                 hud_data["active_reality_level"] = json!(clamped);
                             }
                             hud_data["total_events_tracked"] = hist.get("count").cloned().unwrap_or(json!(0));
@@ -667,8 +745,8 @@ async fn handle_rpc(
                     })))
                 }
                 "spine_set_reality_dial" => {
-                    let lvl = resolve_reality_level(arguments.get("level"));
-                    ACTIVE_REALITY_LEVEL.store(lvl, std::sync::atomic::Ordering::Relaxed);
+                    let lvl = resolve_reality_level_from(arguments.get("level"), shared_dial);
+                    shared_dial.store(lvl, std::sync::atomic::Ordering::Relaxed);
                     let now_ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
                     let dial_payload = json!({
                         "id": crate::next_event_id("evt_dial"),
@@ -690,7 +768,7 @@ async fn handle_rpc(
                 "spine_execute_grounded_reality" => {
                     let prompt = arguments.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
                     let model = arguments.get("model").and_then(|v| v.as_str()).unwrap_or("google/gemini-4-carbon");
-                    let lvl = resolve_reality_level(arguments.get("reality_level"));
+                    let lvl = resolve_reality_level_from(arguments.get("reality_level"), shared_dial);
                     let reality_level = RealityLevel::from_u8(lvl);
 
                     let mut msgs = vec![ChatMessage {
@@ -756,28 +834,9 @@ async fn handle_rpc(
                         });
                     }
 
-                    let is_ollama = model.starts_with("ollama/");
-                    let is_harness = model.starts_with("harness/") || model.starts_with("local/");
-                    let is_local = is_ollama || is_harness;
-                    let upstream_model = if is_local {
-                        model
-                            .trim_start_matches("ollama/")
-                            .trim_start_matches("harness/ollama/")
-                            .trim_start_matches("harness/")
-                            .trim_start_matches("local/")
-                            .to_string()
-                    } else {
-                        crate::normalize_openrouter_model_id(model)
-                    };
-                    let ollama_url = crate::ollama_chat_completions_url();
-                    let harness_url = format!("{}/v1/chat/completions", crate::harness_base_url());
-                    let target_url: &str = if is_ollama {
-                        ollama_url.as_str()
-                    } else if is_harness {
-                        harness_url.as_str()
-                    } else {
-                        "https://openrouter.ai/api/v1/chat/completions"
-                    };
+                    let (target_url_owned, upstream_model, is_local) =
+                        crate::resolve_chat_upstream_target(model);
+                    let target_url: &str = target_url_owned.as_str();
                     let payload = json!({
                         "model": upstream_model,
                         "messages": msgs,
@@ -807,8 +866,8 @@ async fn handle_rpc(
                                             .and_then(|t| t.get("content"))
                                             .and_then(|s| s.as_str())
                                         {
-                                            let (stripped, c1) = crate::vertebrae::strip_initial_cushions(content);
-                                            let (sanitized, c2) = crate::vertebrae::sanitize_delayed_apology(&stripped);
+                                            let (stripped, c1) = crate::vertebrae::strip_initial_cushions_for_level(content, reality_level);
+                                            let (sanitized, c2) = crate::vertebrae::sanitize_delayed_apology_for_level(&stripped, reality_level);
                                             let clean_text = sanitized.trim().to_string();
                                             if (c1 || c2) && clean_text != content.trim() {
                                                 let active_ids: Vec<String> = vertebrae
@@ -829,11 +888,11 @@ async fn handle_rpc(
                                             resp_text = clean_text;
                                         } else {
                                             is_error = true;
-                                            resp_text = format!("Upstream response missing choices[0].message.content: {}", body);
+                                            resp_text = crate::redact_secrets(&format!("Upstream response missing choices[0].message.content: {}", body));
                                         }
                                     } else {
                                         is_error = true;
-                                        resp_text = format!("Upstream HTTP {}: {}", status, body);
+                                        resp_text = crate::redact_secrets(&format!("Upstream HTTP {}: {}", status, body));
                                     }
                                 } else {
                                     is_error = true;
@@ -842,7 +901,7 @@ async fn handle_rpc(
                             }
                             Err(e) => {
                                 is_error = true;
-                                resp_text = format!("Error executing grounded reality: {}", e);
+                                resp_text = crate::redact_secrets(&format!("Error executing grounded reality: {}", e));
                             }
                         }
                     } else {
@@ -891,5 +950,68 @@ async fn handle_rpc(
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mcp_panic_recovery_returns_jsonrpc_32603_and_redacts_secrets() {
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(99)),
+            method: "tools/call".to_string(),
+            params: Some(json!({ "name": "spine_reality_audit" })),
+        };
+        let leaked = concat!("DB_PASSWORD=", "SuperSecretPanicValue99!");
+        let resp = execute_rpc_with_panic_recovery(req, move |_r| async move {
+            panic!("handler crashed with {}", leaked);
+        })
+        .await
+        .expect("panic must produce a JSON-RPC error response instead of dropping channel");
+
+        assert_eq!(resp.id, Some(json!(99)));
+        let err = resp.error.expect("error payload expected");
+        assert_eq!(err.code, -32603);
+        assert!(err.message.contains("task panic recovered"));
+        assert!(
+            !err.message.contains("SuperSecretPanicValue99"),
+            "panic message must be scrubbed via redact_secrets: {}",
+            err.message
+        );
+
+        // Notifications without id must not emit spurious error frames on panic
+        let notif = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: None,
+            method: "notifications/initialized".to_string(),
+            params: None,
+        };
+        let notif_resp = execute_rpc_with_panic_recovery(notif, |_r| async move {
+            panic!("notification panic");
+        })
+        .await;
+        assert!(notif_resp.is_none());
+    }
+
+    #[tokio::test]
+    async fn shared_reality_level_synchronizes_directly_with_gateway_arc() {
+        let isolated_shared = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(4));
+        let gateway_clone = std::sync::Arc::clone(&isolated_shared);
+        let client = reqwest::Client::new();
+
+        let set_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(1)),
+            method: "tools/call".to_string(),
+            params: Some(json!({
+                "name": "spine_set_reality_dial",
+                "arguments": { "level": 2 }
+            })),
+        };
+        let _ = handle_rpc(&client, "", &isolated_shared, set_req).await;
+        assert_eq!(gateway_clone.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 }

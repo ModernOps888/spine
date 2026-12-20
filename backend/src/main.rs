@@ -23,8 +23,8 @@ use tracing::{info, warn};
 
 use types::{ChatCompletionRequest, ModelInfo};
 use vertebrae::{
-    strip_initial_cushions, AdversarialAuditEngine, DemuxedChunk, RealityLevel, ReasoningDemuxer,
-    SpineAuditEngine, SpineTelemetrySnapshot, StreamTailSanitizer,
+    AdversarialAuditEngine, DemuxedChunk, RealityLevel, ReasoningDemuxer, SpineAuditEngine,
+    SpineTelemetrySnapshot, StreamTailSanitizer,
 };
 
 
@@ -119,6 +119,118 @@ pub fn harness_base_url() -> String {
     mcp::normalize_loopback_base(&base)
 }
 
+/// Unified local harness model detector (`harness/*`, `local/*`, and `qwen2.5-coder:32b`).
+/// Guarantees local models never exfiltrate prompts or API keys to cloud OpenRouter.
+pub fn is_local_harness_model(model_id: &str) -> bool {
+    let trimmed = model_id.trim();
+    trimmed.starts_with("harness/")
+        || trimmed.starts_with("local/")
+        || trimmed == "qwen2.5-coder:32b"
+}
+
+/// Resolves `(target_chat_completions_url, upstream_model_id, is_local_provider)` across
+/// Ollama (`ollama/*`), local harness (`harness/*`, `local/*`, `qwen2.5-coder:32b`), and OpenRouter.
+pub fn resolve_chat_upstream_target(model_id: &str) -> (String, String, bool) {
+    let trimmed = model_id.trim();
+    if let Some(rest) = trimmed.strip_prefix("ollama/") {
+        (ollama_chat_completions_url(), rest.to_string(), true)
+    } else if is_local_harness_model(trimmed) {
+        let clean = trimmed
+            .strip_prefix("harness/ollama/")
+            .or_else(|| trimmed.strip_prefix("harness/"))
+            .or_else(|| trimmed.strip_prefix("local/"))
+            .unwrap_or(trimmed)
+            .to_string();
+        (
+            format!("{}/v1/chat/completions", harness_base_url()),
+            clean,
+            true,
+        )
+    } else {
+        (
+            "https://openrouter.ai/api/v1/chat/completions".to_string(),
+            normalize_openrouter_model_id(trimmed),
+            false,
+        )
+    }
+}
+
+/// Maximum raw SSE byte accumulation without a newline delimiter (16 MiB) to prevent OOM.
+const MAX_SSE_RAW_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Validates an HTTP `Origin` header strictly against SPINE's own HUD (`:3333`) and gateway (`:8080`)
+/// across IPv4 (`127.0.0.1`), `localhost`, and IPv6 (`[::1]`).
+pub fn is_allowed_spine_origin(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+    matches!(
+        trimmed.as_str(),
+        "http://localhost:3333"
+            | "http://127.0.0.1:3333"
+            | "http://[::1]:3333"
+            | "http://localhost:8080"
+            | "http://127.0.0.1:8080"
+            | "http://[::1]:8080"
+    )
+}
+
+/// Validates an HTTP `Referer` header strictly against SPINE's HUD (`:3333`) and gateway (`:8080`)
+/// authorities (allowing path/query suffixes after the authority).
+pub fn is_allowed_spine_referer(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    matches!(
+        authority,
+        "localhost:3333"
+            | "127.0.0.1:3333"
+            | "[::1]:3333"
+            | "localhost:8080"
+            | "127.0.0.1:8080"
+            | "[::1]:8080"
+    )
+}
+
+fn constant_time_str_eq(provided: &str, expected: &str) -> bool {
+    let pb = provided.as_bytes();
+    let eb = expected.as_bytes();
+    let mut diff = pb.len() ^ eb.len();
+    for (idx, &ey) in eb.iter().enumerate() {
+        let px = pb.get(idx).copied().unwrap_or(0);
+        diff |= (px ^ ey) as usize;
+    }
+    diff == 0
+}
+
+fn running_binary_sha256() -> &'static str {
+    static BIN_SHA256: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN_SHA256.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let Ok(exe_path) = std::env::current_exe() else {
+            return "unavailable".to_string();
+        };
+        let Ok(mut file) = std::fs::File::open(exe_path) else {
+            return "unavailable".to_string();
+        };
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(_) => return "unavailable".to_string(),
+            }
+        }
+        format!("{:x}", hasher.finalize())
+    })
+}
+
 /// Validates an HTTP Origin or Referer URL strictly against loopback origins.
 pub fn is_valid_loopback_origin(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -136,10 +248,15 @@ pub fn is_valid_loopback_origin(raw: &str) -> bool {
 }
 
 fn build_app_router(state: Arc<AppState>) -> Router {
-    // Only SPINE's own local HUD (:3333) may call the gateway cross-origin (shared Vite :5173 removed).
+    // Only SPINE's own local HUD (:3333) and gateway (:8080) across IPv4, localhost, and IPv6 [::1]
+    // may call the gateway cross-origin.
     let allowed_origins: Vec<axum::http::HeaderValue> = [
         "http://localhost:3333",
         "http://127.0.0.1:3333",
+        "http://[::1]:3333",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
     ]
     .iter()
     .filter_map(|o| o.parse().ok())
@@ -163,6 +280,7 @@ fn build_app_router(state: Arc<AppState>) -> Router {
         .route("/api/spine/redteam", post(redteam_spine_handler))
         .route("/api/spine/attest", post(attest_spine_handler))
         .route("/api/spine/verify-attestation", post(verify_attestation_spine_handler))
+        .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(cors)
         .layer(axum::middleware::from_fn(security_headers_middleware))
         .layer(axum::middleware::from_fn(loopback_host_guard))
@@ -236,6 +354,128 @@ fn is_placeholder_secret_value(val: &str) -> bool {
         || up.contains("TEST_KEY")
 }
 
+fn redact_uri_userinfo_passwords(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel_sep) = input[cursor..].find("://") {
+        let sep_idx = cursor + rel_sep;
+        let has_scheme = sep_idx > cursor
+            && input[cursor..sep_idx]
+                .bytes()
+                .rev()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(*b, b'+' | b'-' | b'.'))
+                .count()
+                > 0;
+        let auth_start = sep_idx + 3;
+        if !has_scheme || auth_start >= input.len() {
+            out.push_str(&input[cursor..auth_start.min(input.len())]);
+            cursor = auth_start.min(input.len());
+            continue;
+        }
+
+        let auth_rel_end = input[auth_start..]
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '/' | '?' | '#' | '"' | '\'' | '`' | '>' | ')' | ']' | '}' | ',' | ';'
+                    )
+            })
+            .unwrap_or(input.len() - auth_start);
+        let auth_end = auth_start + auth_rel_end;
+        let authority = &input[auth_start..auth_end];
+
+        if let Some(at_rel) = authority.rfind('@') {
+            let userinfo = &authority[..at_rel];
+            let host_part = &authority[at_rel + 1..];
+            if !host_part.is_empty() {
+                if let Some(colon_rel) = userinfo.find(':') {
+                    let pass_start = auth_start + colon_rel + 1;
+                    let pass_end = auth_start + at_rel;
+                    let password = &input[pass_start..pass_end];
+                    if !password.is_empty() && !is_placeholder_secret_value(password) {
+                        out.push_str(&input[cursor..pass_start]);
+                        out.push_str("[REDACTED]");
+                        out.push_str(&input[pass_end..auth_end]);
+                        cursor = auth_end;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        out.push_str(&input[cursor..auth_end]);
+        cursor = auth_end;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn is_sensitive_assignment_key(key_lower: &str, preceding_lower: &str) -> bool {
+    if matches!(
+        key_lower,
+        "password"
+            | "passwd"
+            | "pwd"
+            | "secret"
+            | "api_key"
+            | "apikey"
+            | "api-key"
+            | "token"
+            | "private_key"
+            | "privatekey"
+            | "private-key"
+            | "secret_key"
+            | "secretkey"
+            | "secret-key"
+            | "client_secret"
+            | "access_token"
+            | "auth_token"
+            | "refresh_token"
+            | "bearer_token"
+            | "aws_secret_access_key"
+    ) {
+        return true;
+    }
+    for suffix in [
+        "_password",
+        "-password",
+        "_passwd",
+        "-passwd",
+        "_pwd",
+        "-pwd",
+        "_secret",
+        "-secret",
+        "_api_key",
+        "-api-key",
+        "_apikey",
+        "-apikey",
+        "_token",
+        "-token",
+        "_private_key",
+        "-private-key",
+        "_privatekey",
+        "-privatekey",
+        "_secret_key",
+        "-secret-key",
+    ] {
+        if key_lower.ends_with(suffix) && key_lower.len() > suffix.len() {
+            return true;
+        }
+    }
+    // Space-separated two-word keys such as `"api key": "..."` or `private key = ...`
+    if key_lower == "key" {
+        let trimmed_prev = preceding_lower.trim_end_matches([' ', '\t']);
+        if trimmed_prev.ends_with("api")
+            || trimmed_prev.ends_with("private")
+            || trimmed_prev.ends_with("secret")
+        {
+            return true;
+        }
+    }
+    false
+}
 /// Pure-Rust secret redactor applied before writing telemetry, DPO pairs, or broadcasting HUD events.
 pub fn redact_secrets(input: &str) -> String {
     if input.is_empty() {
@@ -268,7 +508,10 @@ pub fn redact_secrets(input: &str) -> String {
         work.replace_range(begin_idx..end_idx, "[REDACTED_PEM_KEY]");
     }
 
-    // Pass 2: Structured provider API tokens & JWTs
+    // Pass 1.5: URI userinfo passwords (`postgres://user:pass@host`, `redis://:pass@host`)
+    work = redact_uri_userinfo_passwords(&work);
+
+    // Pass 2: Structured provider API tokens, AWS IAM/STS keys (`AKIA`/`ASIA`), & JWTs
     let bytes = work.as_bytes();
     let mut out = String::with_capacity(work.len());
     let mut i = 0usize;
@@ -293,6 +536,7 @@ pub fn redact_secrets(input: &str) -> String {
         ("ghs_", 18, false),
         ("AIza", 30, false),
         ("AKIA", 20, true),
+        ("ASIA", 20, true),
         ("sk-", 23, false),
         ("eyJ", 30, false),
     ];
@@ -359,21 +603,12 @@ pub fn redact_secrets(input: &str) -> String {
     }
     out.push_str(&work[last_copied..]);
 
-    // Pass 3: Inline credential assignments (`api_key = "..."`, `Bearer <token>`)
+    // Pass 3: Inline & JSON credential assignments (`DB_PASSWORD=...`, `{"password": "..."}`, `Bearer <token>`)
     let lower = out.to_ascii_lowercase();
     let lb = lower.as_bytes();
     let mut final_out = String::with_capacity(out.len());
     let mut j = 0usize;
     let mut last_j = 0usize;
-    let assign_keys = [
-        "aws_secret_access_key",
-        "client_secret",
-        "secret_key",
-        "access_token",
-        "auth_token",
-        "api_key",
-        "password",
-    ];
 
     while j < lb.len() {
         if !lb[j].is_ascii() {
@@ -381,7 +616,8 @@ pub fn redact_secrets(input: &str) -> String {
             j += ch;
             continue;
         }
-        let left_ok = j == 0 || (!lb[j - 1].is_ascii_alphanumeric() && lb[j - 1] != b'_');
+        let left_ok = j == 0
+            || (!lb[j - 1].is_ascii_alphanumeric() && lb[j - 1] != b'_' && lb[j - 1] != b'-');
         if left_ok {
             if lb[j..].starts_with(b"bearer ") {
                 let mut v_start = j + 7;
@@ -391,24 +627,42 @@ pub fn redact_secrets(input: &str) -> String {
                 let mut v_end = v_start;
                 while v_end < lb.len()
                     && !lb[v_end].is_ascii_whitespace()
-                    && !matches!(lb[v_end], b'"' | b'\'' | b',' | b'}')
+                    && !matches!(lb[v_end], b'"' | b'\'' | b',' | b'}' | b')' | b']' | b';')
                 {
                     v_end += 1;
                 }
-                let val = &out[v_start..v_end];
-                if val.len() >= 16 && !is_placeholder_secret_value(val) {
-                    final_out.push_str(&out[last_j..v_start]);
-                    final_out.push_str("[REDACTED_BEARER]");
-                    j = v_end;
-                    last_j = v_end;
-                    continue;
+                if out.is_char_boundary(v_start) && out.is_char_boundary(v_end) {
+                    let val = &out[v_start..v_end];
+                    if val.len() >= 12 && !is_placeholder_secret_value(val) {
+                        final_out.push_str(&out[last_j..v_start]);
+                        final_out.push_str("[REDACTED_BEARER]");
+                        j = v_end;
+                        last_j = v_end;
+                        continue;
+                    }
                 }
             }
-            let mut masked = false;
-            for &k in &assign_keys {
-                if lb[j..].starts_with(k.as_bytes()) {
-                    let after_k = j + k.len();
-                    let mut p = after_k;
+
+            if lb[j].is_ascii_alphabetic() || lb[j] == b'_' {
+                let mut k_end = j + 1;
+                while k_end < lb.len()
+                    && (lb[k_end].is_ascii_alphanumeric()
+                        || lb[k_end] == b'_'
+                        || lb[k_end] == b'-')
+                {
+                    k_end += 1;
+                }
+                let key_lower = &lower[j..k_end];
+                if is_sensitive_assignment_key(key_lower, &lower[..j]) {
+                    let mut p = k_end;
+                    // Support quoted JSON/object keys (`{"password": "..."}` or `{'DB_PASSWORD': '...'}`)
+                    if j > 0
+                        && matches!(lb[j - 1], b'"' | b'\'')
+                        && p < lb.len()
+                        && lb[p] == lb[j - 1]
+                    {
+                        p += 1;
+                    }
                     while p < lb.len() && matches!(lb[p], b' ' | b'\t') {
                         p += 1;
                     }
@@ -429,29 +683,53 @@ pub fn redact_secrets(input: &str) -> String {
                         while v_end < lb.len() {
                             let b = lb[v_end];
                             if let Some(q) = quote {
+                                if b == b'\\' && v_end + 1 < lb.len() {
+                                    let esc_step = out[v_end + 1..]
+                                        .chars()
+                                        .next()
+                                        .map_or(1, char::len_utf8);
+                                    v_end += 1 + esc_step;
+                                    continue;
+                                }
                                 if b == q {
                                     break;
                                 }
-                            } else if b.is_ascii_whitespace() || matches!(b, b';' | b',' | b'}' | b')') {
+                            } else if b.is_ascii_whitespace()
+                                || matches!(b, b';' | b',' | b'}' | b')' | b']' | b'"' | b'\'')
+                            {
                                 break;
                             }
-                            v_end += 1;
+                            let step = if b.is_ascii() {
+                                1
+                            } else {
+                                out[v_end..].chars().next().map_or(1, char::len_utf8)
+                            };
+                            v_end += step;
                         }
                         if out.is_char_boundary(v_start) && out.is_char_boundary(v_end) {
                             let val = &out[v_start..v_end];
-                            if val.len() >= 8 && !is_placeholder_secret_value(val) {
+                            let val_lower = val.trim().to_ascii_lowercase();
+                            let is_non_secret_literal = quote.is_none()
+                                && (matches!(
+                                    val_lower.as_str(),
+                                    "null" | "true" | "false" | "none" | "nil" | "undefined"
+                                ) || val.bytes().all(|b| b.is_ascii_digit()));
+                            let min_len = if quote.is_some() { 4 } else { 6 };
+                            if val.len() >= min_len
+                                && !is_non_secret_literal
+                                && !is_placeholder_secret_value(val)
+                            {
                                 final_out.push_str(&out[last_j..v_start]);
                                 final_out.push_str("[REDACTED_SECRET]");
                                 j = v_end;
                                 last_j = v_end;
-                                masked = true;
-                                break;
+                                continue;
                             }
                         }
                     }
                 }
-            }
-            if masked {
+                // Advance past scanned identifier token so interior segments don't re-scan
+                j = k_end;
                 continue;
             }
         }
@@ -500,7 +778,7 @@ async fn main() {
     }
     dotenv().ok();
     for env_fallback in &[".env", "backend/.env", "../.env"] {
-        if std::env::var("OPENROUTER_API_KEY").map_or(true, |v| v.is_empty()) {
+        if std::env::var("OPENROUTER_API_KEY").map(|v| v.is_empty()).unwrap_or(true) {
             let _ = dotenvy::from_path(env_fallback);
         }
     }
@@ -520,6 +798,7 @@ async fn main() {
         .init();
 
     let (tx, _rx) = broadcast::channel(100);
+    let shared_dial = mcp::shared_reality_level();
     let state = Arc::new(AppState {
         openrouter_api_key: openrouter_key.clone(),
         chronofact_url: chronofact_url.clone(),
@@ -536,7 +815,7 @@ async fn main() {
             .unwrap(),
         tx,
         recent_events: Arc::new(tokio::sync::RwLock::new(Vec::new())),
-        active_reality_level: Arc::new(std::sync::atomic::AtomicU8::new(4)),
+        active_reality_level: shared_dial.clone(),
     });
 
     let app = build_app_router(state);
@@ -552,7 +831,7 @@ async fn main() {
                 let _ = axum::serve(listener, app).await;
             }
         });
-        mcp::run_stdio_server(openrouter_key).await;
+        mcp::run_stdio_server(openrouter_key, shared_dial).await;
         return;
     }
 
@@ -602,14 +881,20 @@ async fn health_handler() -> impl IntoResponse {
         "system": "SPINE Anti-Sycophancy Reality Gateway",
         "vertebrae_count": 33,
         "mode": "Dual Gateway + MCP HUD Server",
-        "version": env!("CARGO_PKG_VERSION")
+        "version": env!("CARGO_PKG_VERSION"),
+        "git_commit": option_env!("SPINE_GIT_COMMIT").unwrap_or("unknown"),
+        "binary_sha256": running_binary_sha256(),
     }))
 }
 
 async fn completions_handler(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(mut req): Json<serde_json::Value>,
 ) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     let is_stream = req.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
     let model_id = req
         .get("model")
@@ -688,6 +973,12 @@ async fn completions_handler(
     }
     let _ = state.tx.send(event_obj);
 
+    if is_local_harness_model(&model_id) {
+        let (_, clean_model, _) = resolve_chat_upstream_target(&model_id);
+        if let Some(obj) = req.as_object_mut() {
+            obj.insert("model".to_string(), json!(clean_model));
+        }
+    }
     let target_url = format!("{}/v1/completions", harness_base_url());
     let resp_res = state.http_client.post(&target_url).json(&req).send().await;
 
@@ -695,24 +986,31 @@ async fn completions_handler(
         Ok(resp) => {
             let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
             if !resp.status().is_success() {
-                let err_text = resp.text().await.unwrap_or_default();
+                let err_text = redact_secrets(&resp.text().await.unwrap_or_default());
                 return (status, Json(json!({ "error": err_text }))).into_response();
             }
 
             if is_stream {
                 let mut byte_stream = resp.bytes_stream();
+                let skip_strip = vertebrae::should_skip_filler_strip(reality_level);
                 let mapped_stream = async_stream::stream! {
                     let mut raw_byte_buffer: Vec<u8> = Vec::new();
                     let mut buffered_chunks: Vec<serde_json::Value> = Vec::new();
                     let mut buffered_text = String::new();
-                    let mut filter_active = true;
-                    let mut tail_sanitizer = StreamTailSanitizer::new(128);
+                    let mut filter_active = !skip_strip;
+                    let mut tail_sanitizer = StreamTailSanitizer::with_reality_level(128, reality_level);
                     let mut done_emitted = false;
 
                     while let Some(chunk) = byte_stream.next().await {
                         let Ok(bytes) = chunk else {
                             break;
                         };
+                        if raw_byte_buffer.len().saturating_add(bytes.len()) > MAX_SSE_RAW_BUFFER_BYTES {
+                            raw_byte_buffer.clear();
+                            let err_evt = json!({ "error": "Upstream SSE frame exceeded 16 MiB buffer limit" }).to_string();
+                            yield Ok::<Event, std::convert::Infallible>(Event::default().data(err_evt));
+                            break;
+                        }
                         raw_byte_buffer.extend_from_slice(&bytes);
                         let Some(last_nl_pos) = raw_byte_buffer.iter().rposition(|&b| b == b'\n') else {
                             continue;
@@ -734,7 +1032,7 @@ async fn completions_handler(
                             };
                             if data_content == "[DONE]" {
                                 if filter_active && !buffered_text.is_empty() {
-                                    let (clean, _) = strip_initial_cushions(&buffered_text);
+                                    let (clean, _) = vertebrae::strip_initial_cushions_for_level(&buffered_text, reality_level);
                                     let out = tail_sanitizer.push_and_drain(&clean);
                                     if !out.is_empty() {
                                         let mut evt = buffered_chunks.first().cloned().unwrap_or_else(|| json!({"choices": [{"index": 0, "text": ""}]}));
@@ -766,7 +1064,7 @@ async fn completions_handler(
                                         buffered_text.push_str(&t);
                                         buffered_chunks.push(parsed.clone());
                                         if buffered_text.len() >= 48 || buffered_text.contains('\n') {
-                                            let (clean, _) = strip_initial_cushions(&buffered_text);
+                                            let (clean, _) = vertebrae::strip_initial_cushions_for_level(&buffered_text, reality_level);
                                             let drained = tail_sanitizer.push_and_drain(&clean);
                                             if !drained.is_empty() {
                                                 let mut evt = buffered_chunks.first().cloned().unwrap_or(parsed);
@@ -797,7 +1095,7 @@ async fn completions_handler(
 
                     if !done_emitted {
                         if filter_active && !buffered_text.is_empty() {
-                            let (clean, _) = strip_initial_cushions(&buffered_text);
+                            let (clean, _) = vertebrae::strip_initial_cushions_for_level(&buffered_text, reality_level);
                             let out = tail_sanitizer.push_and_drain(&clean);
                             if !out.is_empty() {
                                 let mut evt = buffered_chunks.first().cloned().unwrap_or_else(|| json!({"choices": [{"index": 0, "text": ""}]}));
@@ -825,8 +1123,8 @@ async fn completions_handler(
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string())
                 {
-                    let (stripped, _) = strip_initial_cushions(&raw_text);
-                    let (sanitized, _) = vertebrae::sanitize_delayed_apology(&stripped);
+                    let (stripped, _) = vertebrae::strip_initial_cushions_for_level(&raw_text, reality_level);
+                    let (sanitized, _) = vertebrae::sanitize_delayed_apology_for_level(&stripped, reality_level);
                     if let Some(target) = json_body.pointer_mut("/choices/0/text") {
                         *target = serde_json::Value::String(sanitized);
                     }
@@ -837,17 +1135,20 @@ async fn completions_handler(
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({
-                "error": format!(
+                "error": redact_secrets(&format!(
                     "Local completions server unavailable at {}: {}. Configure SPINE_HARNESS_URL if running on another port.",
                     target_url, e
-                )
+                ))
             })),
         )
             .into_response(),
     }
 }
 
-async fn models_handler() -> impl IntoResponse {
+async fn models_handler(headers: HeaderMap) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     // Active December 14, 2026 frontier model catalog (EOL and retiring Dec 15 models excluded from defaults)
     let models = vec![
         ModelInfo {
@@ -978,7 +1279,7 @@ async fn models_handler() -> impl IntoResponse {
         },
     ];
 
-    Json(json!({ "object": "list", "data": models }))
+    Json(json!({ "object": "list", "data": models })).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -992,8 +1293,12 @@ pub struct AuditRequest {
 
 async fn audit_spine_handler(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(payload): Json<AuditRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     let reality_level = state.resolve_level(payload.reality_level);
     let model = payload.model.unwrap_or_else(|| "google/gemini-4-carbon".to_string());
     
@@ -1052,7 +1357,7 @@ async fn audit_spine_handler(
         let _ = state.tx.send(snapshot.clone());
     }
 
-    Json(snapshot)
+    Json(snapshot).into_response()
 }
 
 static EVENT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1146,20 +1451,51 @@ enum LogJob {
     Flush(std::sync::mpsc::Sender<()>),
 }
 
-static LOG_TX: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<LogJob>>> = std::sync::OnceLock::new();
+static LOG_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<LogJob>> = std::sync::OnceLock::new();
+
+fn ensure_private_log_dir(log_dir: &std::path::Path) {
+    if !log_dir.exists() {
+        let _ = std::fs::create_dir_all(log_dir);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(parent) = log_dir.parent() {
+            if parent.file_name().and_then(|n| n.to_str()) == Some(".spine") {
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let _ = std::fs::set_permissions(log_dir, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+fn open_private_append_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
+}
 
 fn write_log_job_sync(job: LogJob) {
     use std::io::Write;
     let _guard = LOG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let log_dir = telemetry_log_dir();
-    if !log_dir.exists() {
-        let _ = std::fs::create_dir_all(&log_dir);
-    }
+    ensure_private_log_dir(&log_dir);
     match job {
         LogJob::Telemetry(line) => {
             rotate_telemetry_log(&log_dir);
             let log_file = log_dir.join("telemetry.jsonl");
-            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log_file) {
+            if let Ok(mut file) = open_private_append_file(&log_file) {
                 let _ = writeln!(file, "{}", line);
             }
         }
@@ -1168,7 +1504,7 @@ fn write_log_job_sync(job: LogJob) {
             if std::fs::metadata(&pair_file).map(|m| m.len() > LOG_ROTATE_BYTES).unwrap_or(false) {
                 let _ = std::fs::rename(&pair_file, log_dir.join("post_training_pairs.1.jsonl"));
             }
-            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(pair_file) {
+            if let Ok(mut file) = open_private_append_file(&pair_file) {
                 let _ = writeln!(file, "{}", line);
             }
         }
@@ -1180,7 +1516,7 @@ fn write_log_job_sync(job: LogJob) {
 
 fn submit_log_job(job: LogJob) {
     let tx = LOG_TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<LogJob>();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<LogJob>(1024);
         let spawned = std::thread::Builder::new()
             .name("spine-log-writer".to_string())
             .spawn(move || {
@@ -1189,14 +1525,24 @@ fn submit_log_job(job: LogJob) {
                 }
             });
         if spawned.is_err() {
-            warn!("Failed to spawn SPINE log writer thread; telemetry writes will be dropped");
+            warn!("Failed to spawn SPINE log writer thread; telemetry writes will fall back synchronously");
         }
-        std::sync::Mutex::new(tx)
+        tx
     });
-    let send_result = tx.lock().unwrap_or_else(|e| e.into_inner()).send(job);
-    if let Err(std::sync::mpsc::SendError(job)) = send_result {
-        // Writer thread unavailable: fall back to a synchronous write rather than losing data.
-        write_log_job_sync(job);
+    match tx.try_send(job) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::TrySendError::Full(LogJob::Flush(ack))) => {
+            // Shutdown flush waits for bounded queue drain rather than dropping the barrier
+            if let Err(std::sync::mpsc::SendError(LogJob::Flush(ack))) = tx.send(LogJob::Flush(ack)) {
+                let _ = ack.send(());
+            }
+        }
+        Err(std::sync::mpsc::TrySendError::Full(_)) => {
+            // Bounded 1024-slot ring full: shed telemetry burst without stalling Tokio workers
+        }
+        Err(std::sync::mpsc::TrySendError::Disconnected(job)) => {
+            write_log_job_sync(job);
+        }
     }
 }
 
@@ -1223,50 +1569,64 @@ async fn notify_spine_handler(
     headers: HeaderMap,
     Json(mut payload): Json<serde_json::Value>,
 ) -> Response {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !is_valid_loopback_origin(origin) {
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if sfs != "same-origin" && sfs != "none" {
             return (
                 StatusCode::FORBIDDEN,
-                Json(json!({ "error": "Non-loopback Origin rejected for /api/spine/notify" })),
+                Json(json!({ "error": "Cross-site or cross-port request blocked by Sec-Fetch-Site policy" })),
+            )
+                .into_response();
+        }
+    }
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if !is_allowed_spine_origin(origin) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Untrusted Origin rejected for /api/spine/notify (allowed: :3333 / :8080)" })),
             )
                 .into_response();
         }
     } else if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
-        if !is_valid_loopback_origin(referer) {
+        if !is_allowed_spine_referer(referer) {
             return (
                 StatusCode::FORBIDDEN,
-                Json(json!({ "error": "Non-loopback Referer rejected for /api/spine/notify" })),
+                Json(json!({ "error": "Untrusted Referer rejected for /api/spine/notify (allowed: :3333 / :8080)" })),
             )
                 .into_response();
         }
     }
 
-    if let Ok(expected) = std::env::var("SPINE_NOTIFY_TOKEN") {
-        let expected_trimmed = expected.trim();
-        if !expected_trimmed.is_empty() {
-            let provided = headers
-                .get("x-spine-token")
-                .and_then(|v| v.to_str().ok())
-                .or_else(|| {
-                    headers
-                        .get(header::AUTHORIZATION)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.strip_prefix("Bearer "))
-                })
-                .unwrap_or("");
-            let pb = provided.as_bytes();
-            let eb = expected_trimmed.as_bytes();
-            let mut diff = pb.len() ^ eb.len();
-            for (x, y) in pb.iter().zip(eb.iter()) {
-                diff |= (*x ^ *y) as usize;
-            }
-            if diff != 0 {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({ "error": "Missing or invalid SPINE_NOTIFY_TOKEN" })),
-                )
-                    .into_response();
-            }
+    let notify_tok = std::env::var("SPINE_NOTIFY_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let api_tok = std::env::var("SPINE_API_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if notify_tok.is_some() || api_tok.is_some() {
+        let provided = headers
+            .get("x-spine-token")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| {
+                headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.strip_prefix("Bearer "))
+            })
+            .unwrap_or("");
+        let matches_notify = notify_tok
+            .as_deref()
+            .is_some_and(|exp| constant_time_str_eq(provided, exp));
+        let matches_api = api_tok
+            .as_deref()
+            .is_some_and(|exp| constant_time_str_eq(provided, exp));
+        if !matches_notify && !matches_api {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Missing or invalid SPINE_NOTIFY_TOKEN / SPINE_API_TOKEN" })),
+            )
+                .into_response();
         }
     }
 
@@ -1310,8 +1670,12 @@ async fn notify_spine_handler(
 
 async fn set_dial_spine_handler(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     let lvl = mcp::resolve_reality_level(payload.get("level").or_else(|| payload.get("reality_level")));
     state.active_reality_level.store(lvl, std::sync::atomic::Ordering::Relaxed);
     mcp::ACTIVE_REALITY_LEVEL.store(lvl, std::sync::atomic::Ordering::Relaxed);
@@ -1343,11 +1707,16 @@ async fn set_dial_spine_handler(
         "status": "updated",
         "reality_level": lvl,
     }))
+    .into_response()
 }
 
 async fn history_spine_handler(
     State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     let history = state.recent_events.read().await;
     let active_lvl = state.active_reality_level.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 4);
     Json(json!({
@@ -1355,9 +1724,13 @@ async fn history_spine_handler(
         "count": history.len(),
         "active_reality_level": active_lvl,
     }))
+    .into_response()
 }
 
-async fn logs_spine_handler() -> impl IntoResponse {
+async fn logs_spine_handler(headers: HeaderMap) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     let events = tokio::task::spawn_blocking(move || {
         const TAIL_BYTES: u64 = 256 * 1024;
         const MAX_LOG_EVENTS: usize = 100;
@@ -1411,11 +1784,16 @@ async fn logs_spine_handler() -> impl IntoResponse {
         "events": events,
         "count": events.len()
     }))
+    .into_response()
 }
 
 async fn events_spine_handler(
     State(state): State<Arc<AppState>>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     let mut rx = state.tx.subscribe();
 
     let stream = async_stream::stream! {
@@ -1426,20 +1804,24 @@ async fn events_spine_handler(
         }
     };
 
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
 }
 
 async fn chat_completions_handler(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     let start_time = Instant::now();
     let req: ChatCompletionRequest = match serde_json::from_value(raw_body.clone()) {
         Ok(r) => r,
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("Invalid chat completion request: {}", e) })),
+                Json(json!({ "error": redact_secrets(&format!("Invalid chat completion request: {}", e)) })),
             )
                 .into_response();
         }
@@ -1558,10 +1940,10 @@ async fn chat_completions_handler(
         }
     }
 
-    let is_stream = req.stream.unwrap_or(true);
+    let is_stream = req.stream.unwrap_or(false);
     let model_id = req.model.clone();
-    let is_ollama = model_id.starts_with("ollama/");
-    let is_harness = model_id.starts_with("harness/") || model_id == "qwen2.5-coder:32b" || model_id == "local/qwen32b";
+    let is_ollama = model_id.trim().starts_with("ollama/");
+    let is_harness = is_local_harness_model(&model_id);
 
     let now_ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let ego_detected = vertebrae.iter().any(|v| v.id == "C2" && v.active);
@@ -1602,30 +1984,7 @@ async fn chat_completions_handler(
 
     // Unified Upstream Dispatch (OpenRouter + Local Ollama /v1/chat/completions + Local Harness /v1/chat/completions)
     // All providers flow through the identical SPINE Phase 1 + ReasoningDemuxer + Phase 2 StreamTailSanitizer pipeline.
-    let (target_url, dispatch_model_id, is_local_provider) = if is_ollama {
-        (
-            ollama_chat_completions_url(),
-            model_id.trim_start_matches("ollama/").to_string(),
-            true,
-        )
-    } else if is_harness {
-        let clean = if model_id.starts_with("harness/") {
-            model_id.trim_start_matches("harness/").to_string()
-        } else {
-            model_id.clone()
-        };
-        (
-            format!("{}/v1/chat/completions", harness_base_url()),
-            clean,
-            true,
-        )
-    } else {
-        (
-            "https://openrouter.ai/api/v1/chat/completions".to_string(),
-            normalize_openrouter_model_id(&model_id),
-            false,
-        )
-    };
+    let (target_url, dispatch_model_id, is_local_provider) = resolve_chat_upstream_target(&model_id);
 
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/json"));
@@ -1673,7 +2032,7 @@ async fn chat_completions_handler(
         Ok(r) => r,
         Err(e) => {
             let err_msg = if is_ollama {
-                format!("Local Ollama unavailable on http://127.0.0.1:11434: {}", e)
+                format!("Local Ollama unavailable on {}: {}", ollama_chat_completions_url(), e)
             } else if is_harness {
                 format!(
                     "Local inference server unavailable at {}: {}. Start your local server or configure SPINE_HARNESS_URL.",
@@ -1685,7 +2044,7 @@ async fn chat_completions_handler(
             };
             return (
                 StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": err_msg })),
+                Json(json!({ "error": redact_secrets(&err_msg) })),
             )
                 .into_response();
         }
@@ -1693,7 +2052,7 @@ async fn chat_completions_handler(
 
     if !upstream_resp.status().is_success() {
         let status = StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let err_text = upstream_resp.text().await.unwrap_or_default();
+        let err_text = redact_secrets(&upstream_resp.text().await.unwrap_or_default());
         return (
             status,
             Json(json!({ "error": format!("Upstream API error: {}", err_text) })),
@@ -1728,15 +2087,16 @@ async fn chat_completions_handler(
         let dpo_prompt = prompt_text.clone();
         let dpo_model = model_id.clone();
         let dpo_lvl = reality_level as u8;
+        let skip_strip = vertebrae::should_skip_filler_strip(reality_level);
 
         let mapped_stream = async_stream::stream! {
             yield Ok::<Event, std::convert::Infallible>(initial_telemetry);
 
-            let mut filter_active = true;
+            let mut filter_active = !skip_strip;
             let mut reasoning_demuxer = ReasoningDemuxer::new();
             let mut buffered_chunks: Vec<serde_json::Value> = Vec::new();
             let mut buffered_text = String::new();
-            let mut tail_sanitizer = StreamTailSanitizer::new(128);
+            let mut tail_sanitizer = StreamTailSanitizer::with_reality_level(128, reality_level);
             let mut phase1_token_delta: i64 = 0;
             // Raw byte buffer across TCP chunks so multi-byte UTF-8 sequences split across packets
             // are never decoded until a complete newline-delimited SSE frame arrives (SPINE-04).
@@ -1749,6 +2109,12 @@ async fn chat_completions_handler(
             while let Some(chunk) = byte_stream.next().await {
                 match chunk {
                     Ok(bytes) => {
+                        if raw_byte_buffer.len().saturating_add(bytes.len()) > MAX_SSE_RAW_BUFFER_BYTES {
+                            raw_byte_buffer.clear();
+                            let err_evt = json!({ "error": "Upstream SSE frame exceeded 16 MiB buffer limit" }).to_string();
+                            yield Ok::<Event, std::convert::Infallible>(Event::default().data(err_evt));
+                            break;
+                        }
                         raw_byte_buffer.extend_from_slice(&bytes);
                         let last_nl_pos = match raw_byte_buffer.iter().rposition(|&b| b == b'\n') {
                             Some(pos) => pos,
@@ -1817,7 +2183,7 @@ async fn chat_completions_handler(
                                 if filter_active && (!buffered_chunks.is_empty() || !buffered_text.is_empty()) {
                                     let safe_idx = buffered_text.floor_char_boundary(buffered_text.len());
                                     let orig_chars = buffered_text[..safe_idx].chars().count();
-                                    let (sanitized, intercepted) = strip_initial_cushions(&buffered_text[..safe_idx]);
+                                    let (sanitized, intercepted) = vertebrae::strip_initial_cushions_for_level(&buffered_text[..safe_idx], reality_level);
                                     if intercepted {
                                         phase1_intercepted_any = true;
                                     }
@@ -1903,12 +2269,14 @@ async fn chat_completions_handler(
                                 // A field counts only when it carries actual reasoning text: OpenRouter emits
                                 // `"reasoning": null` on every visible chunk, and `pointer(..).is_some()` is true
                                 // for JSON null, which previously routed ALL visible text around the sanitizer.
-                                let carries_text = |v: &serde_json::Value| match v {
-                                    serde_json::Value::Null => false,
-                                    serde_json::Value::String(s) => !s.is_empty(),
-                                    serde_json::Value::Array(a) => !a.is_empty(),
-                                    _ => true,
-                                };
+                                fn carries_text(v: &serde_json::Value) -> bool {
+                                    match v {
+                                        serde_json::Value::Null => false,
+                                        serde_json::Value::String(s) => !s.is_empty(),
+                                        serde_json::Value::Array(a) => !a.is_empty(),
+                                        _ => true,
+                                    }
+                                }
                                 let reasoning_ptrs = [
                                     "/choices/0/delta/reasoning_content",
                                     "/choices/0/delta/thought",
@@ -1919,7 +2287,7 @@ async fn chat_completions_handler(
                                 ];
                                 let has_reasoning_channel = reasoning_ptrs
                                     .iter()
-                                    .any(|p| parsed.pointer(p).map(|v| carries_text(v)).unwrap_or(false))
+                                    .any(|p| parsed.pointer(p).is_some_and(carries_text))
                                     || parsed.get("type").and_then(|t| t.as_str()) == Some("thinking_delta")
                                     || parsed.pointer("/delta/type").and_then(|t| t.as_str()) == Some("thinking_delta");
                                 let has_visible_text = parsed
@@ -1964,8 +2332,7 @@ async fn chat_completions_handler(
                                 let has_usage = parsed.get("usage").map(|u| !u.is_null()).unwrap_or(false);
                                 let has_tool_calls = parsed
                                     .pointer("/choices/0/delta/tool_calls")
-                                    .map(|v| carries_text(v))
-                                    .unwrap_or(false);
+                                    .is_some_and(carries_text);
                                 let mut pending_meta: Option<serde_json::Value> = None;
                                 if finish_reason_set || has_usage || has_tool_calls {
                                     let mut meta = parsed.clone();
@@ -1993,7 +2360,7 @@ async fn chat_completions_handler(
                                     .map(|s| s.to_string());
                                 if let Some(ref content) = delta_content_opt {
                                     let demux_res = reasoning_demuxer.process_delta(content);
-                                    if demux_res.transitioned_to_visible {
+                                    if demux_res.transitioned_to_visible && !skip_strip {
                                         filter_active = true;
                                     }
 
@@ -2027,7 +2394,7 @@ async fn chat_completions_handler(
                                                         let safe_idx = buffered_text.floor_char_boundary(buffered_text.len());
                                                         let valid_slice = &buffered_text[..safe_idx];
                                                         let orig_chars = valid_slice.chars().count();
-                                                        let (sanitized, intercepted) = strip_initial_cushions(valid_slice);
+                                                        let (sanitized, intercepted) = vertebrae::strip_initial_cushions_for_level(valid_slice, reality_level);
                                                         if intercepted {
                                                             phase1_intercepted_any = true;
                                                         }
@@ -2066,7 +2433,7 @@ async fn chat_completions_handler(
                                     if filter_active && (!buffered_chunks.is_empty() || !buffered_text.is_empty()) {
                                         let safe_idx = buffered_text.floor_char_boundary(buffered_text.len());
                                         let orig_chars = buffered_text[..safe_idx].chars().count();
-                                        let (sanitized, intercepted) = strip_initial_cushions(&buffered_text[..safe_idx]);
+                                        let (sanitized, intercepted) = vertebrae::strip_initial_cushions_for_level(&buffered_text[..safe_idx], reality_level);
                                         if intercepted {
                                             phase1_intercepted_any = true;
                                         }
@@ -2123,7 +2490,7 @@ async fn chat_completions_handler(
                         }
                     }
                     Err(e) => {
-                        let err_json = json!({ "error": e.to_string() }).to_string();
+                        let err_json = json!({ "error": redact_secrets(&e.to_string()) }).to_string();
                         yield Ok::<Event, std::convert::Infallible>(Event::default().data(err_json));
                     }
                 }
@@ -2170,7 +2537,7 @@ async fn chat_completions_handler(
                     }
                 }
                 if filter_active && !buffered_text.is_empty() {
-                    let (sanitized, intercepted) = strip_initial_cushions(&buffered_text);
+                    let (sanitized, intercepted) = vertebrae::strip_initial_cushions_for_level(&buffered_text, reality_level);
                     if intercepted {
                         phase1_intercepted_any = true;
                     }
@@ -2246,8 +2613,8 @@ async fn chat_completions_handler(
                 }
             }
 
-            let (sanitized, intercepted) = strip_initial_cushions(&visible_raw);
-            let (fully_sanitized, delayed_intercepted) = vertebrae::sanitize_delayed_apology(&sanitized);
+            let (sanitized, intercepted) = vertebrae::strip_initial_cushions_for_level(&visible_raw, reality_level);
+            let (fully_sanitized, delayed_intercepted) = vertebrae::sanitize_delayed_apology_for_level(&sanitized, reality_level);
             if intercepted || delayed_intercepted {
                 if fully_sanitized.trim() != visible_raw.trim() {
                     append_post_training_pair(&json!({
@@ -2323,8 +2690,12 @@ pub struct RedTeamRequest {
 
 async fn redteam_spine_handler(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(payload): Json<RedTeamRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     let reality_level = state.resolve_level(payload.reality_level);
     let target = payload.target_name.unwrap_or_else(|| "Architecture Proposal".to_string());
     let report = AdversarialAuditEngine::audit_proposal(&target, &payload.proposal, reality_level);
@@ -2347,6 +2718,7 @@ async fn redteam_spine_handler(
         "status": "success",
         "report": report,
     }))
+    .into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -2359,31 +2731,40 @@ pub struct AttestRequest {
 fn verify_spine_sensitive_request(
     headers: &HeaderMap,
     require_configured_token: bool,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-        if sfs != "same-origin" && sfs != "none" && sfs != "same-site" {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({ "error": "Cross-site request blocked by Sec-Fetch-Site policy" })),
-            )
-                .into_response());
+        if sfs != "same-origin" && sfs != "none" {
+            return Err(Box::new(
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "Cross-site or cross-port request blocked by Sec-Fetch-Site policy" })),
+                )
+                    .into_response(),
+            ));
         }
     }
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        let ok = matches!(
-            origin.trim(),
-            "http://localhost:3333" | "http://127.0.0.1:3333" | "http://localhost:8080" | "http://127.0.0.1:8080"
-        );
-        if !ok {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({ "error": "Untrusted Origin rejected by SPINE gateway policy" })),
-            )
-                .into_response());
+        if !is_allowed_spine_origin(origin) {
+            return Err(Box::new(
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "Untrusted Origin rejected by SPINE gateway policy" })),
+                )
+                    .into_response(),
+            ));
+        }
+    } else if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
+        if !is_allowed_spine_referer(referer) {
+            return Err(Box::new(
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "Untrusted Referer rejected by SPINE gateway policy" })),
+                )
+                    .into_response(),
+            ));
         }
     }
     let expected = std::env::var("SPINE_API_TOKEN")
-        .or_else(|_| std::env::var("SPINE_NOTIFY_TOKEN"))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -2398,25 +2779,23 @@ fn verify_spine_sensitive_request(
                     .and_then(|s| s.strip_prefix("Bearer "))
             })
             .unwrap_or("");
-        let pb = provided.as_bytes();
-        let eb = exp.as_bytes();
-        let mut diff = pb.len() ^ eb.len();
-        for (x, y) in pb.iter().zip(eb.iter()) {
-            diff |= (*x ^ *y) as usize;
-        }
-        if diff != 0 {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "Missing or invalid X-Spine-Token / Bearer token" })),
-            )
-                .into_response());
+        if !constant_time_str_eq(provided, &exp) {
+            return Err(Box::new(
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "Missing or invalid X-Spine-Token / Bearer token" })),
+                )
+                    .into_response(),
+            ));
         }
     } else if require_configured_token {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "HTTP signing oracle disabled unless SPINE_API_TOKEN is configured" })),
-        )
-            .into_response());
+        return Err(Box::new(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "HTTP signing oracle disabled unless SPINE_API_TOKEN is configured" })),
+            )
+                .into_response(),
+        ));
     }
     Ok(())
 }
@@ -2427,7 +2806,7 @@ async fn attest_spine_handler(
     Json(payload): Json<AttestRequest>,
 ) -> Response {
     if let Err(resp) = verify_spine_sensitive_request(&headers, true) {
-        return resp;
+        return *resp;
     }
     let reality_level = state.resolve_level(payload.reality_level);
     let target = payload.target_name.unwrap_or_else(|| "Enterprise System".to_string());
@@ -2465,8 +2844,12 @@ pub struct VerifyAttestationRequest {
 }
 
 async fn verify_attestation_spine_handler(
+    headers: HeaderMap,
     Json(payload): Json<VerifyAttestationRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+        return *resp;
+    }
     // Reject untrusted caller key overrides and hardcoded fallback keys;
     // verify strictly against SPINE_ATTESTATION_KEY from server environment.
     let env_key = std::env::var("SPINE_ATTESTATION_KEY")
@@ -2483,6 +2866,7 @@ async fn verify_attestation_spine_handler(
         "attestation_id": payload.attestation.attestation_id,
         "verdict": payload.attestation.verdict,
     }))
+    .into_response()
 }
 
 #[cfg(test)]
@@ -2697,7 +3081,7 @@ mod streaming_order_tests {
         assert_eq!(normalize_openrouter_model_id("gemini-4-neon"), "google/gemini-4-neon");
         assert_eq!(normalize_openrouter_model_id("gemini-4-hydrogen"), "google/gemini-4-hydrogen");
 
-        let models_resp = models_handler().await.into_response();
+        let models_resp = models_handler(HeaderMap::new()).await;
         assert_eq!(models_resp.status(), StatusCode::OK);
         let models_bytes = axum::body::to_bytes(models_resp.into_body(), usize::MAX).await.unwrap();
         let models_str = String::from_utf8_lossy(&models_bytes);
@@ -2751,5 +3135,276 @@ mod streaming_order_tests {
         });
         redact_json_event(&mut nested);
         assert!(!nested.to_string().contains("1234567890abcdef"));
+    }
+
+    #[tokio::test]
+    async fn local_openai_compatible_routes_strictly_to_harness_and_defaults_stream_false() {
+        let _guard = ENV_LOCK.lock().await;
+        let captured: Arc<tokio::sync::Mutex<Option<(HeaderMap, serde_json::Value)>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
+        let captured_clone = Arc::clone(&captured);
+
+        let harness_app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                let cap = Arc::clone(&captured_clone);
+                async move {
+                    *cap.lock().await = Some((headers, body));
+                    Json(json!({
+                        "id": "chatcmpl-local-1",
+                        "object": "chat.completion",
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "Certainly! Local harness ok." },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 8, "completion_tokens": 6, "total_tokens": 14 }
+                    }))
+                }
+            }),
+        );
+        let harness_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let harness_addr = harness_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(harness_listener, harness_app).await;
+        });
+
+        std::env::set_var("SPINE_HARNESS_URL", format!("http://127.0.0.1:{}", harness_addr.port()));
+        std::env::set_var("SPINE_LOG_DIR", std::env::temp_dir().join("spine_local_harness_tests"));
+        std::env::remove_var("SPINE_API_TOKEN");
+
+        assert!(is_local_harness_model("local/openai-compatible"));
+        assert!(is_local_harness_model("harness/vllm-qwen"));
+        assert!(is_local_harness_model("qwen2.5-coder:32b"));
+        assert!(!is_local_harness_model("openai/gpt-6.3-astra"));
+        let (resolved_url, resolved_model, resolved_local) =
+            resolve_chat_upstream_target("local/openai-compatible");
+        assert_eq!(
+            resolved_url,
+            format!("http://127.0.0.1:{}/v1/chat/completions", harness_addr.port())
+        );
+        assert!(!resolved_url.contains("openrouter.ai"));
+        assert_eq!(resolved_model, "openai-compatible");
+        assert!(resolved_local);
+
+        // Configure gateway with a canary OpenRouter key to prove it is NEVER sent to local harness
+        let (tx, _rx) = broadcast::channel(16);
+        let state = Arc::new(AppState {
+            openrouter_api_key: ["sk-or-v1-", "CanaryCloudKeyShouldNeverLeak1234567890"].concat(),
+            chronofact_url: None,
+            http_client: reqwest::Client::new(),
+            tx,
+            recent_events: Arc::new(tokio::sync::RwLock::new(Vec::new())),
+            active_reality_level: Arc::new(std::sync::atomic::AtomicU8::new(4)),
+        });
+        let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(gw_listener, build_app_router(state)).await;
+        });
+
+        // Omit "stream" to verify OpenAI-spec default `stream: false` (application/json response)
+        let res = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{}/v1/chat/completions", gw_addr.port()))
+            .json(&json!({
+                "model": "local/openai-compatible",
+                "messages": [{ "role": "user", "content": "Ping local harness" }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), reqwest::StatusCode::OK);
+        let ct = res
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            ct.contains("application/json"),
+            "Omitting stream must return application/json (stream=false default), got {}",
+            ct
+        );
+        let resp_json: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(
+            resp_json.pointer("/choices/0/message/content").and_then(|v| v.as_str()),
+            Some("Local harness ok.")
+        );
+
+        let (rcvd_headers, rcvd_body) = captured
+            .lock()
+            .await
+            .take()
+            .expect("local harness mock must receive request");
+        assert!(
+            rcvd_headers.get(header::AUTHORIZATION).is_none(),
+            "Cloud OPENROUTER_API_KEY must never be sent to local harness"
+        );
+        assert_eq!(rcvd_body["model"], json!("openai-compatible"));
+        assert_eq!(rcvd_body["stream"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn http_perimeter_auth_ipv6_origins_and_health_provenance() {
+        use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+        let _guard = ENV_LOCK.lock().await;
+
+        // 1. IPv6 [::1] and strict :3333 / :8080 origin enforcement
+        assert!(is_allowed_spine_origin("http://[::1]:3333"));
+        assert!(is_allowed_spine_origin("http://[::1]:8080"));
+        assert!(is_allowed_spine_origin("http://127.0.0.1:3333"));
+        assert!(!is_allowed_spine_origin("http://127.0.0.1:5173"));
+        assert!(!is_allowed_spine_origin("http://localhost:9999"));
+        assert!(!is_allowed_spine_origin("http://[::1]:9999"));
+
+        // 2. Sec-Fetch-Site blocks cross-port `same-site` as well as `cross-site`
+        std::env::remove_var("SPINE_API_TOKEN");
+        let mut sfs_same_site = HeaderMap::new();
+        sfs_same_site.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
+        assert!(verify_spine_sensitive_request(&sfs_same_site, false).is_err());
+
+        let mut ipv6_ok = HeaderMap::new();
+        ipv6_ok.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        ipv6_ok.insert(header::ORIGIN, HeaderValue::from_static("http://[::1]:3333"));
+        assert!(verify_spine_sensitive_request(&ipv6_ok, false).is_ok());
+
+        // 3. SPINE_API_TOKEN enforces constant-time auth across routes and is accepted by /api/spine/notify,
+        // while /health stays open with binary_sha256 & git_commit provenance.
+        let tok_val = concat!("spine_gate_tok_", "9988776655443322");
+        std::env::set_var("SPINE_API_TOKEN", tok_val);
+        std::env::remove_var("SPINE_NOTIFY_TOKEN");
+
+        let gateway = spawn_gateway().await;
+        let client = reqwest::Client::new();
+
+        // /health remains open and exposes binary_sha256 + git_commit
+        let health: serde_json::Value = client
+            .get(format!("http://127.0.0.1:{}/health", gateway.port()))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["status"], json!("online"));
+        let bin_sha = health["binary_sha256"].as_str().unwrap_or("");
+        assert_eq!(bin_sha.len(), 64, "binary_sha256 must be 64 hex chars: {}", bin_sha);
+        assert!(!health["git_commit"].as_str().unwrap_or("").is_empty());
+
+        // Protected GET & POST routes reject unauthenticated calls when SPINE_API_TOKEN is set
+        for path in ["/v1/models", "/api/spine/history", "/api/spine/logs", "/api/spine/events"] {
+            let unauth = client
+                .get(format!("http://127.0.0.1:{}{}", gateway.port(), path))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED, "route {} must require token", path);
+        }
+        let notify_bad_port = client
+            .post(format!("http://127.0.0.1:{}/api/spine/notify", gateway.port()))
+            .header("Origin", "http://127.0.0.1:9999")
+            .header("x-spine-token", tok_val)
+            .json(&json!({"tool": "test", "persisted": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(notify_bad_port.status(), StatusCode::FORBIDDEN);
+
+        let notify_ok = client
+            .post(format!("http://127.0.0.1:{}/api/spine/notify", gateway.port()))
+            .header("Origin", "http://[::1]:3333")
+            .header("x-spine-token", tok_val)
+            .json(&json!({"tool": "test", "persisted": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(notify_ok.status(), StatusCode::OK);
+
+        std::env::remove_var("SPINE_API_TOKEN");
+
+        // 4. SPINE_SKIP_FILLER_STRIP=1 bypasses BOTH Phase 1 and Phase 2 even at Level 4 BrutalReality
+        std::env::set_var("SPINE_SKIP_FILLER_STRIP", "1");
+        let sample_apology = "Certainly! Wait, my bad, I apologize for the confusion.";
+        let (p1, hit1) = vertebrae::strip_initial_cushions_for_level(
+            sample_apology,
+            RealityLevel::BrutalReality,
+        );
+        assert!(!hit1);
+        assert_eq!(p1, sample_apology);
+        let (p2, hit2) =
+            vertebrae::sanitize_delayed_apology_for_level(&p1, RealityLevel::BrutalReality);
+        assert!(!hit2);
+        assert_eq!(p2, sample_apology);
+        let mut skip_stream =
+            StreamTailSanitizer::with_reality_level(128, RealityLevel::BrutalReality);
+        let mut skip_out = skip_stream.push_and_drain(sample_apology);
+        skip_out.push_str(&skip_stream.flush_final());
+        assert_eq!(skip_out, sample_apology);
+        std::env::remove_var("SPINE_SKIP_FILLER_STRIP");
+    }
+
+    #[test]
+    fn redact_secrets_covers_prefixed_keys_json_uris_and_asia_sts() {
+        let db_pw = concat!("Sup3rS3cr3t", "DbPass!");
+        let custom_key = concat!("cust_live_", "9876543210abcdef");
+        let spine_tok = concat!("sp_tok_", "abcdef1234567890");
+        let jwt_sec = concat!("jwt_hmac_", "key_ultra_secret_99");
+        let json_pw = concat!("JsonP4ss", "w0rd#2026");
+        let pg_pw = concat!("PgUriP4ss", "9911");
+        let redis_pw = concat!("RedisP4ss", "7722");
+        let asia_key = concat!("AS", "IA9K8J7H6G5F4D3S2A");
+
+        let raw = format!(
+            "DB_PASSWORD={db_pw} CUSTOM_API_KEY=\"{custom_key}\" SPINE_API_TOKEN={spine_tok} \
+             JWT_SECRET={jwt_sec} {{\"password\": \"{json_pw}\", \"completion_tokens\": 42}} \
+             postgres://admin:{pg_pw}@db.internal:5432/app redis://:{redis_pw}@127.0.0.1:6379/0 \
+             aws_sts={asia_key}"
+        );
+        let scrubbed = redact_secrets(&raw);
+        for secret in [db_pw, custom_key, spine_tok, jwt_sec, json_pw, pg_pw, redis_pw, asia_key] {
+            assert!(
+                !scrubbed.contains(secret),
+                "Secret `{}` leaked in redacted output: {}",
+                secret,
+                scrubbed
+            );
+        }
+        assert!(scrubbed.contains("\"completion_tokens\": 42"));
+        assert!(scrubbed.contains("postgres://admin:[REDACTED]@db.internal:5432/app"));
+        assert!(scrubbed.contains("redis://:[REDACTED]@127.0.0.1:6379/0"));
+        assert!(scrubbed.contains("ASIA[REDACTED]"));
+    }
+
+    mod proptest_redact {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn fuzz_redact_secrets_never_panics_and_scrubs_injected_credentials(
+                prefix in "\\PC{0,60}",
+                suffix in "\\PC{0,60}",
+                secret in "[A-Za-z0-9!#$%^&*_+-]{8,24}",
+                uri_pw in "[A-Za-z0-9_+-]{6,18}",
+                asia_tail in "[A-Z0-9]{16}",
+            ) {
+                prop_assume!(!is_placeholder_secret_value(&secret));
+                prop_assume!(!is_placeholder_secret_value(&uri_pw));
+                // Ensure random prefix/suffix don't accidentally contain the secret verbatim
+                prop_assume!(!prefix.contains(&secret) && !suffix.contains(&secret));
+                prop_assume!(!prefix.contains(&uri_pw) && !suffix.contains(&uri_pw));
+
+                let asia = format!("ASIA{}", asia_tail);
+                prop_assume!(!prefix.contains(&asia) && !suffix.contains(&asia));
+
+                let payload = format!(
+                    "{} DB_PASSWORD={} {{\"password\": \"{}\"}} postgres://u:{}@db:5432/x redis://:{}@cache:6379 {} {}",
+                    prefix, secret, secret, uri_pw, uri_pw, asia, suffix
+                );
+                let out = redact_secrets(&payload);
+                prop_assert!(!out.contains(&secret), "leaked secret in: {}", out);
+                prop_assert!(!out.contains(&uri_pw), "leaked uri_pw in: {}", out);
+                prop_assert!(!out.contains(&asia), "leaked ASIA key in: {}", out);
+            }
+        }
     }
 }
