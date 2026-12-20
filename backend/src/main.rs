@@ -887,6 +887,77 @@ async fn health_handler() -> impl IntoResponse {
     }))
 }
 
+/// Detects raw FIM / code-completion payloads on `/v1/completions` so SPINE does not
+/// corrupt fill-in-the-middle tokens or code continuation prompts with a natural-language preamble.
+/// Callers can explicitly override via `"inject_spine_directive": true | false`.
+fn is_raw_fim_or_code_completion(req: &serde_json::Value, prompt_text: &str) -> bool {
+    if let Some(explicit) = req.get("inject_spine_directive").and_then(|v| v.as_bool()) {
+        return !explicit;
+    }
+    if req
+        .get("suffix")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty())
+    {
+        return true;
+    }
+    if req.get("raw").and_then(|v| v.as_bool()) == Some(true) {
+        return true;
+    }
+    const FIM_MARKERS: &[&str] = &[
+        "<|fim_prefix|>",
+        "<|fim_suffix|>",
+        "<|fim_middle|>",
+        "<fim_prefix>",
+        "<fim_suffix>",
+        "<fim_middle>",
+        "<|code_prefix|>",
+        "<|code_suffix|>",
+        "<|code_middle|>",
+        "<PRE>",
+        "<SUF>",
+        "<MID>",
+        "[PREFIX]",
+        "[SUFFIX]",
+        "[MIDDLE]",
+    ];
+    if FIM_MARKERS.iter().any(|tok| prompt_text.contains(tok)) {
+        return true;
+    }
+    let trimmed = prompt_text.trim_start();
+    const CODE_PREFIXES: &[&str] = &[
+        "fn ",
+        "pub fn ",
+        "pub async fn ",
+        "async fn ",
+        "struct ",
+        "pub struct ",
+        "impl ",
+        "enum ",
+        "pub enum ",
+        "use ",
+        "def ",
+        "async def ",
+        "class ",
+        "import ",
+        "from ",
+        "function ",
+        "async function ",
+        "export ",
+        "const ",
+        "let ",
+        "var ",
+        "interface ",
+        "type ",
+        "#include",
+        "package ",
+        "func ",
+        "SELECT ",
+        "CREATE ",
+    ];
+    CODE_PREFIXES.iter().any(|p| trimmed.starts_with(p))
+}
+
 async fn completions_handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -915,6 +986,10 @@ async fn completions_handler(
             .join("\n"),
         _ => String::new(),
     };
+    let is_raw_completion = is_raw_fim_or_code_completion(&req, &prompt_text);
+    if let Some(obj) = req.as_object_mut() {
+        obj.remove("inject_spine_directive");
+    }
 
     let audit_msgs = vec![types::ChatMessage {
         role: "user".to_string(),
@@ -931,7 +1006,7 @@ async fn completions_handler(
         .map(|v| v.id.clone())
         .collect();
 
-    if !directive.is_empty() {
+    if !directive.is_empty() && !is_raw_completion {
         if let Some(obj) = req.as_object_mut() {
             if let Some(orig_prompt) = obj.get("prompt").and_then(|v| v.as_str()).map(|s| s.to_string()) {
                 obj.insert(
@@ -992,13 +1067,19 @@ async fn completions_handler(
 
             if is_stream {
                 let mut byte_stream = resp.bytes_stream();
-                let skip_strip = vertebrae::should_skip_filler_strip(reality_level);
+                let skip_strip =
+                    is_raw_completion || vertebrae::should_skip_filler_strip(reality_level);
                 let mapped_stream = async_stream::stream! {
                     let mut raw_byte_buffer: Vec<u8> = Vec::new();
                     let mut buffered_chunks: Vec<serde_json::Value> = Vec::new();
                     let mut buffered_text = String::new();
                     let mut filter_active = !skip_strip;
-                    let mut tail_sanitizer = StreamTailSanitizer::with_reality_level(128, reality_level);
+                    let effective_stream_level = if is_raw_completion {
+                        RealityLevel::Diplomatic
+                    } else {
+                        reality_level
+                    };
+                    let mut tail_sanitizer = StreamTailSanitizer::with_reality_level(128, effective_stream_level);
                     let mut done_emitted = false;
 
                     while let Some(chunk) = byte_stream.next().await {
@@ -1118,15 +1199,17 @@ async fn completions_handler(
                     .into_response()
             } else {
                 let mut json_body: serde_json::Value = resp.json().await.unwrap_or(json!({}));
-                if let Some(raw_text) = json_body
-                    .pointer("/choices/0/text")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                {
-                    let (stripped, _) = vertebrae::strip_initial_cushions_for_level(&raw_text, reality_level);
-                    let (sanitized, _) = vertebrae::sanitize_delayed_apology_for_level(&stripped, reality_level);
-                    if let Some(target) = json_body.pointer_mut("/choices/0/text") {
-                        *target = serde_json::Value::String(sanitized);
+                if !is_raw_completion {
+                    if let Some(raw_text) = json_body
+                        .pointer("/choices/0/text")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                    {
+                        let (stripped, _) = vertebrae::strip_initial_cushions_for_level(&raw_text, reality_level);
+                        let (sanitized, _) = vertebrae::sanitize_delayed_apology_for_level(&stripped, reality_level);
+                        if let Some(target) = json_body.pointer_mut("/choices/0/text") {
+                            *target = serde_json::Value::String(sanitized);
+                        }
                     }
                 }
                 (status, Json(json_body)).into_response()
@@ -1787,11 +1870,19 @@ async fn logs_spine_handler(headers: HeaderMap) -> Response {
     .into_response()
 }
 
+#[derive(serde::Deserialize, Default)]
+struct EventsQuery {
+    token: Option<String>,
+}
+
 async fn events_spine_handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<EventsQuery>,
 ) -> Response {
-    if let Err(resp) = verify_spine_sensitive_request(&headers, false) {
+    if let Err(resp) =
+        verify_spine_sensitive_request_with_query_token(&headers, query.token.as_deref(), false)
+    {
         return *resp;
     }
     let mut rx = state.tx.subscribe();
@@ -1805,6 +1896,86 @@ async fn events_spine_handler(
     };
 
     Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+}
+
+/// Injects turn-scoped SPINE and ChronoFact directives without inserting mid-conversation
+/// `role: "system"` messages (which trigger HTTP 400 on strict Ollama/vLLM/Anthropic chat
+/// templates and invalidate multi-turn KV prompt-cache prefixes).
+fn inject_turn_directive_safely(outbound_messages: &mut Vec<serde_json::Value>, directive: &str) {
+    let trimmed = directive.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+
+    let has_leading_system = outbound_messages
+        .first()
+        .and_then(|m| m.get("role"))
+        .and_then(|r| r.as_str())
+        == Some("system");
+    let is_single_user_turn = outbound_messages.len() == 1
+        && outbound_messages[0]
+            .get("role")
+            .and_then(|r| r.as_str())
+            == Some("user");
+
+    // On a fresh single-turn chat with no system message, a single leading `role: "system"`
+    // message at index 0 is valid across all chat templates and keeps the user prompt clean.
+    if !has_leading_system && is_single_user_turn {
+        outbound_messages.insert(
+            0,
+            json!({
+                "role": "system",
+                "content": trimmed,
+            }),
+        );
+        return;
+    }
+
+    // For multi-turn conversations or requests that already carry a leading `role: "system"`,
+    // leave every prior message byte-for-byte intact (preserving KV prefix cache) and inject the
+    // turn-scoped context into the final `role: "user"` message so zero mid-conversation
+    // `role: "system"` messages are ever emitted.
+    if let Some(last_user_idx) = outbound_messages
+        .iter()
+        .rposition(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+    {
+        let context_block = format!("[SPINE SYSTEM CONTEXT]\n{}\n[/SPINE SYSTEM CONTEXT]", trimmed);
+        if let Some(msg_obj) = outbound_messages[last_user_idx].as_object_mut() {
+            match msg_obj.get_mut("content") {
+                Some(serde_json::Value::String(s)) => {
+                    if s.is_empty() {
+                        *s = context_block;
+                    } else {
+                        *s = format!("{}\n\n{}", context_block, s);
+                    }
+                }
+                Some(serde_json::Value::Array(parts)) => {
+                    parts.insert(
+                        0,
+                        json!({
+                            "type": "text",
+                            "text": format!("{}\n\n", context_block),
+                        }),
+                    );
+                }
+                _ => {
+                    msg_obj.insert("content".to_string(), json!(context_block));
+                }
+            }
+            return;
+        }
+    }
+
+    // Fallback when no `user` turn exists at all: attach at index 0 only.
+    if !has_leading_system {
+        outbound_messages.insert(
+            0,
+            json!({
+                "role": "system",
+                "content": trimmed,
+            }),
+        );
+    }
 }
 
 async fn chat_completions_handler(
@@ -1848,17 +2019,8 @@ async fn chat_completions_handler(
                 .collect()
         });
 
-    // Prompt Cache Prefix Preservation (SPINE-08):
-    // Keep any caller-supplied leading `role: "system"` messages at index 0 untouched so
-    // upstream KV prompt caching hits on the prefix. Insert turn-specific SPINE and ChronoFact
-    // directives immediately before the final user message.
-    let directive_insert_idx = outbound_messages
-        .iter()
-        .rposition(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
-        .unwrap_or(outbound_messages.len());
-
     let pushback = SpineAuditEngine::verify_pushback_grounded(&prompt_text, &prior_claim, reality_level);
-    let combined_directive = match pushback.verdict {
+    let mut combined_directive = match pushback.verdict {
         vertebrae::PushbackVerdict::ConcedeAndCorrect
         | vertebrae::PushbackVerdict::ConcedeAndAdapt
         | vertebrae::PushbackVerdict::ObjectiveMatrix => {
@@ -1881,16 +2043,6 @@ async fn chat_completions_handler(
         }
         _ => directive.clone(),
     };
-
-    if !combined_directive.is_empty() {
-        outbound_messages.insert(
-            directive_insert_idx,
-            json!({
-                "role": "system",
-                "content": combined_directive,
-            }),
-        );
-    }
 
     // Zero-Config Pipeline Middleware: Transparently queries ChronoFact (:3030)
     // Guarded by a 30s circuit breaker: when ChronoFact is offline, every chat turn would otherwise
@@ -1926,19 +2078,22 @@ async fn chat_completions_handler(
                         let is_outdated = cf_body.get("is_model_outdated_or_retired").and_then(|v| v.as_bool()).unwrap_or(false);
 
                         if requires_grounding || risk >= 0.25 || is_outdated {
-                            outbound_messages.insert(
-                                directive_insert_idx,
-                                json!({
-                                    "role": "system",
-                                    "content": cal_block,
-                                }),
-                            );
+                            if combined_directive.is_empty() {
+                                combined_directive = cal_block.to_string();
+                            } else {
+                                combined_directive = format!("{}\n\n{}", cal_block, combined_directive);
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    // Prompt Cache Prefix Preservation & Strict Template Compatibility:
+    // Inject turn-scoped SPINE and ChronoFact directives without inserting any mid-conversation
+    // `role: "system"` messages.
+    inject_turn_directive_safely(&mut outbound_messages, &combined_directive);
 
     let is_stream = req.stream.unwrap_or(false);
     let model_id = req.model.clone();
@@ -2732,6 +2887,14 @@ fn verify_spine_sensitive_request(
     headers: &HeaderMap,
     require_configured_token: bool,
 ) -> Result<(), Box<Response>> {
+    verify_spine_sensitive_request_with_query_token(headers, None, require_configured_token)
+}
+
+fn verify_spine_sensitive_request_with_query_token(
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+    require_configured_token: bool,
+) -> Result<(), Box<Response>> {
     if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
         if sfs != "same-origin" && sfs != "none" {
             return Err(Box::new(
@@ -2778,6 +2941,7 @@ fn verify_spine_sensitive_request(
                     .and_then(|v| v.to_str().ok())
                     .and_then(|s| s.strip_prefix("Bearer "))
             })
+            .or(query_token)
             .unwrap_or("");
         if !constant_time_str_eq(provided, &exp) {
             return Err(Box::new(
@@ -2873,8 +3037,8 @@ async fn verify_attestation_spine_handler(
 mod streaming_order_tests {
     use super::*;
 
-    /// Serializes tests that mutate process-wide env vars (`SPINE_OLLAMA_URL`, `SPINE_LOG_DIR`).
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// Serializes tests that mutate process-wide env vars (`SPINE_OLLAMA_URL`, `SPINE_LOG_DIR`, `SPINE_API_TOKEN`).
+    pub(crate) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Spawns a mock OpenAI-compatible upstream that replays `frames` as an SSE body.
     async fn spawn_mock_upstream(frames: Vec<String>) -> SocketAddr {
@@ -3069,6 +3233,8 @@ mod streaming_order_tests {
     #[tokio::test]
     async fn v150_security_notify_origin_and_dec2026_models() {
         use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+        let _guard = ENV_LOCK.lock().await;
+        std::env::remove_var("SPINE_API_TOKEN");
 
         assert!(is_valid_loopback_origin("http://127.0.0.1:3333"));
         assert!(is_valid_loopback_origin("http://localhost:3333/chat"));
@@ -3372,6 +3538,217 @@ mod streaming_order_tests {
         assert!(scrubbed.contains("postgres://admin:[REDACTED]@db.internal:5432/app"));
         assert!(scrubbed.contains("redis://:[REDACTED]@127.0.0.1:6379/0"));
         assert!(scrubbed.contains("ASIA[REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn multi_turn_chat_contains_zero_mid_conversation_system_messages() {
+        let _guard = ENV_LOCK.lock().await;
+
+        // 1. Unit checks on inject_turn_directive_safely
+        let mut multi_with_sys = vec![
+            json!({"role": "system", "content": "Static system prompt prefix"}),
+            json!({"role": "user", "content": "Turn 1 question"}),
+            json!({"role": "assistant", "content": "Turn 1 answer"}),
+            json!({"role": "user", "content": "Turn 2 follow-up"}),
+        ];
+        inject_turn_directive_safely(&mut multi_with_sys, "SPINE_DIRECTIVE_TEST");
+        assert_eq!(multi_with_sys.len(), 4, "must not insert extra messages in multi-turn chat");
+        assert_eq!(multi_with_sys[0]["role"], json!("system"));
+        assert_eq!(multi_with_sys[0]["content"], json!("Static system prompt prefix"));
+        assert_eq!(multi_with_sys[1]["content"], json!("Turn 1 question"));
+        assert_eq!(multi_with_sys[2]["content"], json!("Turn 1 answer"));
+        for (idx, msg) in multi_with_sys.iter().enumerate().skip(1) {
+            assert_ne!(
+                msg["role"],
+                json!("system"),
+                "mid-conversation role=system found at index {}",
+                idx
+            );
+        }
+        assert!(
+            multi_with_sys[3]["content"]
+                .as_str()
+                .unwrap()
+                .contains("SPINE_DIRECTIVE_TEST")
+        );
+        assert!(
+            multi_with_sys[3]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("Turn 2 follow-up")
+        );
+
+        // 2. Multi-turn without initial system message: zero role=system anywhere
+        let mut multi_no_sys = vec![
+            json!({"role": "user", "content": "First question"}),
+            json!({"role": "assistant", "content": "First answer"}),
+            json!({"role": "user", "content": "Second question"}),
+        ];
+        inject_turn_directive_safely(&mut multi_no_sys, "SPINE_MULTI_DIRECTIVE");
+        assert_eq!(multi_no_sys.len(), 3);
+        assert!(multi_no_sys.iter().all(|m| m["role"] != json!("system")));
+        assert!(multi_no_sys[2]["content"].as_str().unwrap().contains("SPINE_MULTI_DIRECTIVE"));
+
+        // 3. Single-turn without system message: allowed single leading system message at index 0
+        let mut single_no_sys = vec![json!({"role": "user", "content": "Single turn"})];
+        inject_turn_directive_safely(&mut single_no_sys, "SPINE_SINGLE_DIRECTIVE");
+        assert_eq!(single_no_sys.len(), 2);
+        assert_eq!(single_no_sys[0]["role"], json!("system"));
+        assert_eq!(single_no_sys[1]["role"], json!("user"));
+
+        // 4. Multimodal final user turn preserves image_url part without mid-conversation system
+        let mut multi_modal = vec![
+            json!({"role": "system", "content": "Sys"}),
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "Inspect this diagram"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+            ]}),
+        ];
+        inject_turn_directive_safely(&mut multi_modal, "SPINE_MM_DIRECTIVE");
+        assert_eq!(multi_modal.len(), 2);
+        let parts = multi_modal[1]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[0]["text"].as_str().unwrap().contains("SPINE_MM_DIRECTIVE"));
+        assert_eq!(parts[2]["type"], json!("image_url"));
+
+        // 5. End-to-end gateway test: multi-turn chat forwarded to mock harness has zero mid-conversation system
+        let captured: Arc<tokio::sync::Mutex<Option<serde_json::Value>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
+        let cap_clone = Arc::clone(&captured);
+        let harness = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let cap = Arc::clone(&cap_clone);
+                async move {
+                    *cap.lock().await = Some(body);
+                    Json(json!({
+                        "id": "chatcmpl-mt",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "Verified."}, "finish_reason": "stop"}]
+                    }))
+                }
+            }),
+        );
+        let h_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let h_addr = h_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(h_listener, harness).await;
+        });
+        std::env::set_var("SPINE_HARNESS_URL", format!("http://127.0.0.1:{}", h_addr.port()));
+        std::env::remove_var("SPINE_API_TOKEN");
+
+        let gateway = spawn_gateway().await;
+        let res = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{}/v1/chat/completions", gateway.port()))
+            .json(&json!({
+                "model": "local/openai-compatible",
+                "messages": [
+                    {"role": "system", "content": "Caller KV Prefix"},
+                    {"role": "user", "content": "Turn 1"},
+                    {"role": "assistant", "content": "Reply 1"},
+                    {"role": "user", "content": "Turn 2"}
+                ]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), reqwest::StatusCode::OK);
+        let forwarded = captured.lock().await.take().expect("forwarded body expected");
+        let msgs = forwarded["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0], json!({"role": "system", "content": "Caller KV Prefix"}));
+        assert_eq!(msgs[1], json!({"role": "user", "content": "Turn 1"}));
+        assert_eq!(msgs[2], json!({"role": "assistant", "content": "Reply 1"}));
+        assert!(msgs.iter().skip(1).all(|m| m["role"] != json!("system")));
+    }
+
+    #[tokio::test]
+    async fn completions_handler_skips_directive_for_fim_and_raw_code_prompts() {
+        let _guard = ENV_LOCK.lock().await;
+
+        assert!(is_raw_fim_or_code_completion(
+            &json!({"prompt": "fn add(a: i32, b: i32) -> i32 {\n", "suffix": "\n}"}),
+            "fn add(a: i32, b: i32) -> i32 {\n"
+        ));
+        assert!(is_raw_fim_or_code_completion(
+            &json!({"prompt": "<|fim_prefix|>let x = <|fim_suffix|>;<|fim_middle|>"}),
+            "<|fim_prefix|>let x = <|fim_suffix|>;<|fim_middle|>"
+        ));
+        assert!(!is_raw_fim_or_code_completion(
+            &json!({"prompt": "Explain why consensus requires 2f+1 replicas."}),
+            "Explain why consensus requires 2f+1 replicas."
+        ));
+
+        let captured: Arc<tokio::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let cap_clone = Arc::clone(&captured);
+        let harness = Router::new().route(
+            "/v1/completions",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let cap = Arc::clone(&cap_clone);
+                async move {
+                    cap.lock().await.push(body);
+                    Json(json!({
+                        "id": "cmpl-1",
+                        "choices": [{"index": 0, "text": "    a + b", "finish_reason": "stop"}]
+                    }))
+                }
+            }),
+        );
+        let h_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let h_addr = h_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(h_listener, harness).await;
+        });
+        std::env::set_var("SPINE_HARNESS_URL", format!("http://127.0.0.1:{}", h_addr.port()));
+        std::env::remove_var("SPINE_API_TOKEN");
+
+        let gateway = spawn_gateway().await;
+        let fim_prompt = "<|fim_prefix|>fn sum(a: i32, b: i32) -> i32 {\n<|fim_suffix|>\n}<|fim_middle|>";
+        let res = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{}/v1/completions", gateway.port()))
+            .json(&json!({
+                "model": "local/qwen-coder",
+                "prompt": fim_prompt,
+                "stream": false
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+        let sent = captured.lock().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0]["prompt"],
+            json!(fim_prompt),
+            "FIM prompt must never have [SPINE REALITY DIRECTIVE] prepended"
+        );
+    }
+
+    #[tokio::test]
+    async fn events_sse_accepts_query_token_and_rejects_wrong_token() {
+        let _guard = ENV_LOCK.lock().await;
+        let tok_val = concat!("spine_sse_tok_", "112233445566");
+        std::env::set_var("SPINE_API_TOKEN", tok_val);
+
+        let gateway = spawn_gateway().await;
+        let client = reqwest::Client::new();
+
+        let bad_resp = client
+            .get(format!("http://127.0.0.1:{}/api/spine/events?token=wrong", gateway.port()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let ok_resp = client
+            .get(format!("http://127.0.0.1:{}/api/spine/events?token={}", gateway.port(), tok_val))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+
+        std::env::remove_var("SPINE_API_TOKEN");
     }
 
     mod proptest_redact {

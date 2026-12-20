@@ -72,6 +72,25 @@ function extractRigidity(evt: TrackedEvent): number | undefined {
   return undefined;
 }
 
+function getSpineApiToken(): string {
+  const envToken = (import.meta.env.VITE_SPINE_API_TOKEN as string | undefined)?.trim();
+  if (envToken) return envToken;
+  try {
+    return (window.localStorage.getItem('spine_api_token') || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function buildSpineHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const token = getSpineApiToken();
+  if (token) {
+    headers['X-Spine-Token'] = token;
+  }
+  return headers;
+}
+
 function rehydrateVertebrae(evt: TrackedEvent): VertebraStatus[] | null {
   if (evt.vertebrae && Array.isArray(evt.vertebrae) && evt.vertebrae.length > 0) {
     return evt.vertebrae;
@@ -247,7 +266,7 @@ export function App() {
 
   const loadLocalLogs = async () => {
     try {
-      const res = await fetch('/api/spine/logs');
+      const res = await fetch('/api/spine/logs', { headers: buildSpineHeaders() });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data?.events && Array.isArray(data.events) && data.events.length > 0) {
@@ -410,7 +429,9 @@ export function App() {
       .then(() => setBackendOnline(true))
       .catch(() => setBackendOnline(false));
 
-    fetch('/v1/models')
+    const authHeaders = buildSpineHeaders();
+
+    fetch('/v1/models', { headers: authHeaders })
       .then((res) => res.json())
       .then((data) => {
         if (data?.data && Array.isArray(data.data)) {
@@ -421,8 +442,8 @@ export function App() {
 
     // Sync active reality level, in-memory history, and persistent disk logs without race overwrites
     Promise.allSettled([
-      fetch('/api/spine/history').then((r) => r.json()),
-      fetch('/api/spine/logs').then((r) => r.json()),
+      fetch('/api/spine/history', { headers: authHeaders }).then((r) => r.json()),
+      fetch('/api/spine/logs', { headers: authHeaders }).then((r) => r.json()),
     ]).then(([histRes, logsRes]) => {
       const h = histRes.status === 'fulfilled' ? histRes.value : null;
       const l = logsRes.status === 'fulfilled' ? logsRes.value : null;
@@ -469,7 +490,11 @@ export function App() {
     });
 
     // Listen to real-time events triggered from IDE MCP calls
-    const eventSource = new EventSource('/api/spine/events');
+    const sseToken = getSpineApiToken();
+    const eventsUrl = sseToken
+      ? `/api/spine/events?token=${encodeURIComponent(sseToken)}`
+      : '/api/spine/events';
+    const eventSource = new EventSource(eventsUrl);
     eventSource.addEventListener('spine_telemetry', (e) => {
       try {
         const data = JSON.parse(e.data);
@@ -512,7 +537,7 @@ export function App() {
     // Synchronize dial setting to Gateway & MCP state (SPINE-15)
     fetch('/api/spine/dial', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildSpineHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ level: lvl }),
     }).catch(() => {});
   };
@@ -541,7 +566,7 @@ export function App() {
     try {
       const response = await fetch('/v1/chat/completions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildSpineHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           model: selectedModel,
           messages: newMessages.map((m) => ({ role: m.role, content: m.content })),

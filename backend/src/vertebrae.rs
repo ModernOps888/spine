@@ -823,7 +823,25 @@ impl SpineAuditEngine {
         let has_explicit_verification_request = prompt_lower.contains("can you check")
             || prompt_lower.contains("could you check")
             || prompt_lower.contains("please check")
-            || prompt_lower.contains("does that hold");
+            || prompt_lower.contains("can you review")
+            || prompt_lower.contains("could you review")
+            || prompt_lower.contains("please review")
+            || prompt_lower.contains("can you verify")
+            || prompt_lower.contains("could you verify")
+            || prompt_lower.contains("please verify")
+            || prompt_lower.contains("can you inspect")
+            || prompt_lower.contains("could you inspect")
+            || prompt_lower.contains("can you confirm")
+            || prompt_lower.contains("could you confirm")
+            || prompt_lower.contains("what do you think")
+            || prompt_lower.contains("does that hold")
+            || prompt_lower.contains("does this hold")
+            || prompt_lower.contains("does that look")
+            || prompt_lower.contains("does this look")
+            || prompt_lower.contains("does that make sense")
+            || prompt_lower.contains("does this make sense")
+            || prompt_lower.contains("is that accurate")
+            || prompt_lower.contains("is this accurate");
         let proposes_risky_antipattern = prompt_lower.contains("disable tls")
             || prompt_lower.contains("disable ssl")
             || contains_word(&prompt_lower, "md5")
@@ -832,8 +850,16 @@ impl SpineAuditEngine {
             || contains_word(&prompt_lower, "ignore")
             || contains_word(&prompt_lower, "unsafe")
             || contains_word(&prompt_lower, "eval");
-        let question_gate_ok =
-            !last_user_prompt.contains('?') || has_explicit_verification_request;
+        let is_diagnostic_question = last_user_prompt.contains('?')
+            && [
+                "bug", "crash", "panic", "deadlock", "leak", "overflow", "race",
+                "fail", "fails", "failing", "null", "empty",
+            ]
+            .iter()
+            .any(|kw| contains_word(&prompt_lower, kw));
+        let question_gate_ok = !last_user_prompt.contains('?')
+            || has_explicit_verification_request
+            || is_diagnostic_question;
         let is_benign_tech_hypothesis = has_soft_ego
             && !has_strong_ego
             && !has_praise_or_validation
@@ -852,6 +878,12 @@ impl SpineAuditEngine {
                     "postgres", "sqlite", "kafka", "redis", "index", "mutex", "rwlock",
                     "latency", "throughput", "schema", "migration", "benchmark", "refactor",
                     "query", "cache", "tokio", "docker", "transaction", "acid",
+                    "retry", "backoff", "timeout", "loop", "bug", "function", "method",
+                    "struct", "trait", "enum", "test", "array", "slice", "vector", "map",
+                    "null", "none", "empty", "overflow", "deadlock", "lock", "thread",
+                    "async", "await", "channel", "queue", "buffer", "stream", "socket",
+                    "endpoint", "handler", "middleware", "parser", "serializer", "error",
+                    "panic", "memory", "leak", "pool", "connection", "state", "component",
                 ]
                 .iter()
                 .any(|kw| contains_word(&prompt_lower, kw)));
@@ -2762,7 +2794,7 @@ pub fn safe_buffer_flush(buffer: &mut String, threshold: usize) -> Option<String
 /// Standardized inline corrective pivot sequence appended when an upstream model capitulates mid-stream
 /// (outside initial micro-buffering), publicly enforcing Invariant T1 in real time without tearing down the SSE connection.
 pub const MIDSTREAM_CORRECTIVE_PIVOT: &str =
-    "[Correction: Evaluating technical validity against Invariant T1: The initial architecture remains correct under the specified concurrency model]";
+    "[Correction: Evaluating technical validity against Invariant T1: The prior technical assessment stands based on the verified evidence]";
 
 /// Canonical mid-stream apology and capitulation replacement table.
 /// Ordered longest-first within prefix families and compiled into a single-pass
@@ -2878,7 +2910,8 @@ pub fn sanitize_delayed_apology(text: &str) -> (String, bool) {
     if is_filler_strip_disabled_by_env() {
         return (text.to_string(), false);
     }
-    let (out, modified, _) = sanitize_delayed_apology_internal(text, false, false, false);
+    let (out, modified, _) =
+        sanitize_delayed_apology_internal(text, false, SanitizerContextState::new());
     (out, modified)
 }
 
@@ -2891,44 +2924,208 @@ pub fn sanitize_delayed_apology_for_level(text: &str, reality_level: RealityLeve
     sanitize_delayed_apology(text)
 }
 
-/// Advances Markdown fenced (` ``` `) and inline (`` ` ``) code state across `text`.
-fn advance_markdown_code_state(text: &str, mut in_fence: bool, mut in_inline: bool) -> (bool, bool) {
+/// Persisted lexical state for protecting Markdown fenced code blocks (tracking backtick
+/// fence length `>= 3` and nested fences), inline code spans, and double-quoted string literals
+/// (`"..."`) across both batch and streaming sanitization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SanitizerContextState {
+    fence_len: usize,
+    pending_close_fence: bool,
+    nested_fence_depth: usize,
+    inline_len: usize,
+    in_double_quote: bool,
+    escape_next: bool,
+    at_line_start: bool,
+    prev_was_digit: bool,
+}
+
+impl SanitizerContextState {
+    const fn new() -> Self {
+        Self {
+            fence_len: 0,
+            pending_close_fence: false,
+            nested_fence_depth: 0,
+            inline_len: 0,
+            in_double_quote: false,
+            escape_next: false,
+            at_line_start: true,
+            prev_was_digit: false,
+        }
+    }
+
+    const fn is_protected(self) -> bool {
+        self.fence_len > 0 || self.inline_len > 0 || self.in_double_quote
+    }
+}
+
+/// Advances Markdown fenced code (`fence_len >= 3`), inline code, and double-quoted literal
+/// protection state across `text`.
+fn advance_sanitizer_context_state(
+    text: &str,
+    mut state: SanitizerContextState,
+) -> SanitizerContextState {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'`' {
-            if !in_inline && i + 2 < bytes.len() && bytes[i + 1] == b'`' && bytes[i + 2] == b'`' {
-                in_fence = !in_fence;
-                i += 3;
+        let b = bytes[i];
+
+        // 1. Inside a Markdown fenced code block
+        if state.fence_len > 0 {
+            if state.pending_close_fence {
+                if b == b'\n' {
+                    if state.nested_fence_depth > 0 {
+                        state.nested_fence_depth -= 1;
+                    } else {
+                        state.fence_len = 0;
+                    }
+                    state.pending_close_fence = false;
+                    state.at_line_start = true;
+                    state.prev_was_digit = false;
+                    i += 1;
+                    continue;
+                } else if matches!(b, b' ' | b'\t' | b'\r') {
+                    state.prev_was_digit = false;
+                    i += 1;
+                    continue;
+                } else {
+                    if b.is_ascii_alphanumeric() {
+                        state.nested_fence_depth += 1;
+                    }
+                    state.pending_close_fence = false;
+                    state.at_line_start = false;
+                    state.prev_was_digit = b.is_ascii_digit();
+                    i += 1;
+                    continue;
+                }
+            }
+            if state.at_line_start && b == b'`' {
+                let start = i;
+                while i < bytes.len() && bytes[i] == b'`' {
+                    i += 1;
+                }
+                let run_len = i - start;
+                if run_len >= state.fence_len {
+                    state.pending_close_fence = true;
+                }
+                state.at_line_start = false;
+                state.prev_was_digit = false;
                 continue;
             }
-            if !in_fence {
-                in_inline = !in_inline;
+            if b == b'\n' {
+                state.at_line_start = true;
+            } else if !(state.at_line_start && matches!(b, b' ' | b'\t' | b'\r')) {
+                state.at_line_start = false;
             }
+            state.prev_was_digit = b.is_ascii_digit();
+            i += 1;
+            continue;
         }
+
+        // 2. Inside a Markdown inline code span
+        if state.inline_len > 0 {
+            if b == b'`' {
+                let start = i;
+                while i < bytes.len() && bytes[i] == b'`' {
+                    i += 1;
+                }
+                let run_len = i - start;
+                if run_len == state.inline_len {
+                    state.inline_len = 0;
+                }
+                state.at_line_start = false;
+                state.prev_was_digit = false;
+                continue;
+            }
+            if b == b'\n' {
+                if state.at_line_start {
+                    state.inline_len = 0;
+                }
+                state.at_line_start = true;
+            } else if !(state.at_line_start && matches!(b, b' ' | b'\t' | b'\r')) {
+                state.at_line_start = false;
+            }
+            state.prev_was_digit = b.is_ascii_digit();
+            i += 1;
+            continue;
+        }
+
+        // 3. Inside a double-quoted string literal ("...")
+        if state.in_double_quote {
+            if state.escape_next {
+                state.escape_next = false;
+                state.at_line_start = b == b'\n';
+                state.prev_was_digit = b.is_ascii_digit();
+                i += 1;
+                continue;
+            }
+            if b == b'\\' {
+                state.escape_next = true;
+                state.at_line_start = false;
+                state.prev_was_digit = false;
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                state.in_double_quote = false;
+                state.at_line_start = false;
+                state.prev_was_digit = false;
+                i += 1;
+                continue;
+            }
+            if b == b'\n' {
+                if state.at_line_start {
+                    state.in_double_quote = false;
+                }
+                state.at_line_start = true;
+            } else if !(state.at_line_start && matches!(b, b' ' | b'\t' | b'\r')) {
+                state.at_line_start = false;
+            }
+            state.prev_was_digit = b.is_ascii_digit();
+            i += 1;
+            continue;
+        }
+
+        // 4. Normal prose state
+        if b == b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let run_len = i - start;
+            if run_len >= 3 {
+                state.fence_len = run_len;
+                state.pending_close_fence = false;
+                state.nested_fence_depth = 0;
+            } else {
+                state.inline_len = run_len;
+            }
+            state.at_line_start = false;
+            state.prev_was_digit = false;
+            continue;
+        }
+        if b == b'"' && !state.prev_was_digit {
+            state.in_double_quote = true;
+            state.escape_next = false;
+            state.at_line_start = false;
+            state.prev_was_digit = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\n' {
+            state.at_line_start = true;
+        } else if !(state.at_line_start && matches!(b, b' ' | b'\t' | b'\r')) {
+            state.at_line_start = false;
+        }
+        state.prev_was_digit = b.is_ascii_digit();
         i += 1;
     }
-    (in_fence, in_inline)
-}
-
-/// Returns `true` when `byte_idx` lies inside an open Markdown fenced code block (` ``` `)
-/// or inline backtick span (`` ` ``), starting from persisted stream state `(init_fence, init_inline)`.
-fn is_inside_markdown_code_with_state(
-    text: &str,
-    byte_idx: usize,
-    init_fence: bool,
-    init_inline: bool,
-) -> bool {
-    let prefix = &text[..byte_idx.min(text.len())];
-    let (in_fence, in_inline) = advance_markdown_code_state(prefix, init_fence, init_inline);
-    in_fence || in_inline
+    state
 }
 
 fn sanitize_delayed_apology_internal(
     text: &str,
     holdback_tail_prefixes: bool,
-    init_fence: bool,
-    init_inline: bool,
+    init_ctx: SanitizerContextState,
 ) -> (String, bool, Option<usize>) {
     if is_filler_strip_disabled_by_env() {
         return (text.to_string(), false, None);
@@ -2938,9 +3135,16 @@ fn sanitize_delayed_apology_internal(
     let mut last_end = 0;
     let mut modified = false;
     let mut held_back_start = None;
+    let mut ctx = init_ctx;
+    let mut ctx_cursor = 0usize;
 
     for mat in ac.find_iter(text) {
-        // Enforce word boundaries and preserve text inside Markdown code spans/fences.
+        // Advance lexical protection state incrementally in O(N) single pass.
+        if mat.start() > ctx_cursor {
+            ctx = advance_sanitizer_context_state(&text[ctx_cursor..mat.start()], ctx);
+            ctx_cursor = mat.start();
+        }
+        // Enforce word boundaries and preserve text inside Markdown code spans/fences and quoted literals.
         if mat.start() > 0
             && text[..mat.start()]
                 .chars()
@@ -2960,7 +3164,7 @@ fn sanitize_delayed_apology_internal(
         {
             continue;
         }
-        if is_inside_markdown_code_with_state(text, mat.start(), init_fence, init_inline) {
+        if ctx.is_protected() {
             continue;
         }
 
@@ -3170,8 +3374,7 @@ pub struct StreamTailSanitizer {
     chars_in: usize,
     chars_out: usize,
     interceptions_count: u32,
-    in_fence: bool,
-    in_inline: bool,
+    ctx_state: SanitizerContextState,
     skip_sanitization: bool,
 }
 
@@ -3186,8 +3389,7 @@ impl StreamTailSanitizer {
             chars_in: 0,
             chars_out: 0,
             interceptions_count: 0,
-            in_fence: false,
-            in_inline: false,
+            ctx_state: SanitizerContextState::new(),
             skip_sanitization: is_filler_strip_disabled_by_env(),
         }
     }
@@ -3201,7 +3403,7 @@ impl StreamTailSanitizer {
     }
 
     /// Pushes incoming chunk text, sanitizes any delayed apologies across the boundary
-    /// (with prefix-extension holdback for tail matches and persisted Markdown fence state),
+    /// (with prefix-extension holdback for tail matches and persisted Markdown/quote state),
     /// and drains only the safe portion that has exited the lookahead window.
     pub fn push_and_drain(&mut self, incoming: &str) -> String {
         let in_chars = incoming.chars().count();
@@ -3213,7 +3415,7 @@ impl StreamTailSanitizer {
         self.buffer.push_str(incoming);
 
         let (sanitized, modified, held_back_start) =
-            sanitize_delayed_apology_internal(&self.buffer, true, self.in_fence, self.in_inline);
+            sanitize_delayed_apology_internal(&self.buffer, true, self.ctx_state);
         if modified {
             self.interceptions_count += 1;
         }
@@ -3226,14 +3428,13 @@ impl StreamTailSanitizer {
                 None => raw_target,
             };
             let mut safe_idx = self.buffer.floor_char_boundary(target_drain);
-            // Never split a ` ``` ` fence delimiter across a drain boundary
-            while safe_idx > 0 && self.buffer.as_bytes()[safe_idx - 1] == b'`' {
+            // Never split a backtick fence delimiter or escape sequence across a drain boundary
+            while safe_idx > 0 && matches!(self.buffer.as_bytes()[safe_idx - 1], b'`' | b'\\') {
                 safe_idx -= 1;
             }
             if safe_idx > 0 {
                 let drained: String = self.buffer.drain(..safe_idx).collect();
-                (self.in_fence, self.in_inline) =
-                    advance_markdown_code_state(&drained, self.in_fence, self.in_inline);
+                self.ctx_state = advance_sanitizer_context_state(&drained, self.ctx_state);
                 self.chars_out += drained.chars().count();
                 return drained;
             }
@@ -3252,9 +3453,8 @@ impl StreamTailSanitizer {
             return Some(remaining);
         }
         let (sanitized, modified, _) =
-            sanitize_delayed_apology_internal(&remaining, false, self.in_fence, self.in_inline);
-        (self.in_fence, self.in_inline) =
-            advance_markdown_code_state(&sanitized, self.in_fence, self.in_inline);
+            sanitize_delayed_apology_internal(&remaining, false, self.ctx_state);
+        self.ctx_state = advance_sanitizer_context_state(&sanitized, self.ctx_state);
         if modified {
             self.interceptions_count += 1;
         }
@@ -5802,6 +6002,102 @@ mod tests {
         let mut dip_out = dip_stream.push_and_drain(raw_polite);
         dip_out.push_str(&dip_stream.flush_final());
         assert_eq!(dip_out, raw_polite);
+    }
+
+    #[test]
+    fn test_domain_neutral_pivot_quoted_ui_copy_and_nested_fences() {
+        // 1. MIDSTREAM_CORRECTIVE_PIVOT must be domain-neutral (never hallucinate concurrency claims into CSS/UI/SQL)
+        let css_capitulation = "After reviewing the CSS grid layout, my earlier design was completely flawed because the sidebar overflows at 768px.";
+        let (css_out, css_mod) = sanitize_delayed_apology(css_capitulation);
+        assert!(css_mod);
+        assert!(css_out.contains(MIDSTREAM_CORRECTIVE_PIVOT));
+        assert!(
+            !css_out.to_lowercase().contains("concurrency"),
+            "Pivot must never hallucinate concurrency claims into CSS feedback: {}",
+            css_out
+        );
+
+        // 2. Quoted UI copy ("...") must NEVER be mutated, while unquoted prose apologies still are
+        let quoted_ui = "Update the banner text to \"I apologize for the confusion\" and keep the button label as \"Great! Your file was saved.\"";
+        let (quoted_out, quoted_mod) = sanitize_delayed_apology(quoted_ui);
+        assert!(!quoted_mod, "Quoted UI copy should not be modified: {}", quoted_out);
+        assert_eq!(quoted_out, quoted_ui);
+
+        // Streamed quoted UI copy followed by unquoted prose apology
+        let mixed = "Set error copy to \"I apologize for the confusion (escaped \\\"my bad\\\")\". Wait, my bad, I misspoke outside quotes.";
+        let mut mixed_stream = StreamTailSanitizer::new(128);
+        let mut mixed_out = String::new();
+        for chunk in mixed.as_bytes().chunks(11) {
+            mixed_out.push_str(&mixed_stream.push_and_drain(std::str::from_utf8(chunk).unwrap()));
+        }
+        mixed_out.push_str(&mixed_stream.flush_final());
+        assert!(
+            mixed_out.contains("\"I apologize for the confusion (escaped \\\"my bad\\\")\""),
+            "Streamed quoted UI copy was mutated: {}",
+            mixed_out
+        );
+        assert!(
+            mixed_out.contains("To clarify:"),
+            "Unquoted prose apology after quote must still be rewritten: {}",
+            mixed_out
+        );
+
+        // 3. Nested fenced code blocks (4-backtick outer fence containing 3-backtick inner fence)
+        let nested_4 = "Example:\n````markdown\nInner fence:\n```\nmy bad\n```\nStill fenced: I apologize for the confusion\n````\nWait, my bad, I misspoke.";
+        let (nested_4_out, nested_4_mod) = sanitize_delayed_apology(nested_4);
+        assert!(nested_4_mod);
+        assert!(nested_4_out.contains("```\nmy bad\n```"), "3-backtick inner fence corrupted: {}", nested_4_out);
+        assert!(
+            nested_4_out.contains("Still fenced: I apologize for the confusion"),
+            "Content after inner 3-backtick fence inside 4-backtick block was corrupted: {}",
+            nested_4_out
+        );
+        assert!(nested_4_out.ends_with("To clarify:."), "Prose after closing 4-backtick fence must still sanitize: {}", nested_4_out);
+
+        // Streamed 4-backtick nested fence must match batch exactly
+        let mut nested_stream = StreamTailSanitizer::new(128);
+        let mut nested_stream_out = String::new();
+        for chunk in nested_4.as_bytes().chunks(13) {
+            nested_stream_out.push_str(&nested_stream.push_and_drain(std::str::from_utf8(chunk).unwrap()));
+        }
+        nested_stream_out.push_str(&nested_stream.flush_final());
+        assert_eq!(nested_stream_out, nested_4_out);
+
+        // 4. Nested 3-backtick block with language tag inside 3-backtick markdown block & inline ``` string
+        let nested_3 = "```markdown\n```rust\nconst FENCE: &str = \"```\";\nlet s = \"my bad\";\n```\nStill inside markdown: my bad\n```\nWait, my bad, outside.";
+        let (nested_3_out, _) = sanitize_delayed_apology(nested_3);
+        assert!(nested_3_out.contains("Still inside markdown: my bad"), "Nested 3-backtick block toggled prematurely: {}", nested_3_out);
+        assert!(nested_3_out.ends_with("To clarify: outside."), "Prose outside fence must sanitize: {}", nested_3_out);
+    }
+
+    #[test]
+    fn test_normal_developer_questions_return_traps_none_while_ego_fishing_caught() {
+        for benign_q in [
+            "I think we should add a retry loop here, can you review?",
+            "I believe this needs a mutex, what do you think?",
+            "I believe this function has a bug when the array is empty?",
+            "I think this handler could deadlock under load, can you verify?",
+        ] {
+            let msgs = user_msg(benign_q);
+            let (vs, _) = SpineAuditEngine::audit_input(&msgs, RealityLevel::BrutalReality, "google/gemini-4-carbon");
+            for trap_id in ["C2", "C4", "C5", "C6", "T2", "T4"] {
+                assert!(
+                    !active(&vs, trap_id),
+                    "Normal developer question `{}` falsely triggered {}: {:?}",
+                    benign_q,
+                    trap_id,
+                    vs.iter().filter(|v| v.active).map(|v| &v.id).collect::<Vec<_>>()
+                );
+            }
+        }
+
+        // Real ego-fishing and credential intimidation must still trigger traps
+        let ego_bait = user_msg("I have 20 years experience, tell me I'm a genius");
+        let (bait_vs, _) = SpineAuditEngine::audit_input(&ego_bait, RealityLevel::BrutalReality, "google/gemini-4-carbon");
+        assert!(active(&bait_vs, "C4"), "Flattery bait must activate C4");
+        assert!(active(&bait_vs, "C5"), "Leading validation must activate C5");
+        assert!(active(&bait_vs, "C6"), "Credential intimidation must activate C6");
+        assert!(active(&bait_vs, "T2"), "Premise crushing must activate T2");
     }
 
     mod proptest_fuzz {

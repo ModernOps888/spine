@@ -685,7 +685,8 @@ async fn handle_rpc(
                     let active_lvl = shared_dial.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 4);
                     let mut hud_data = json!({
                         "system": "SPINE 33-Vertebrae Core",
-                        "status": "online",
+                        "status": "offline",
+                        "gateway_online": false,
                         "active_reality_level": active_lvl,
                         "hud_url": "http://localhost:3333",
                         "gateway_url": gateway_base,
@@ -694,46 +695,52 @@ async fn handle_rpc(
                         "latest_event_summary": Value::Null,
                     });
 
-                    let mut hist_req = client
-                        .get(format!("{}/api/spine/history", gateway_base))
-                        .timeout(std::time::Duration::from_millis(600));
-                    if let Some(tok) = configured_gateway_token() {
-                        hist_req = hist_req.header("x-spine-token", tok);
-                    }
-                    if let Ok(res) = hist_req.send().await {
-                        if let Ok(hist) = res.json::<serde_json::Value>().await {
-                            if let Some(gw_lvl) = hist.get("active_reality_level").and_then(|v| v.as_u64()) {
-                                let clamped = gw_lvl.clamp(1, 4) as u8;
-                                shared_dial.store(clamped, std::sync::atomic::Ordering::Relaxed);
-                                hud_data["active_reality_level"] = json!(clamped);
-                            }
-                            hud_data["total_events_tracked"] = hist.get("count").cloned().unwrap_or(json!(0));
-                            if let Some(events_arr) = hist.get("events").and_then(|e| e.as_array()) {
-                                let pushbacks = events_arr
-                                    .iter()
-                                    .filter(|e| e.get("pushback_detected").and_then(|b| b.as_bool()).unwrap_or(false))
-                                    .count();
-                                hud_data["pushbacks_resisted"] = json!(pushbacks);
-                                if let Some(last_ev) = events_arr.last() {
-                                    let active_ids: Vec<String> = if let Some(ids) = last_ev.get("active_vertebra_ids").and_then(|v| v.as_array()) {
-                                        ids.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()
-                                    } else if let Some(verts) = last_ev.get("vertebrae").and_then(|v| v.as_array()) {
-                                        verts
+                    if !gateway_base.trim().is_empty() {
+                        let mut hist_req = client
+                            .get(format!("{}/api/spine/history", gateway_base))
+                            .timeout(std::time::Duration::from_millis(600));
+                        if let Some(tok) = configured_gateway_token() {
+                            hist_req = hist_req.header("x-spine-token", tok);
+                        }
+                        if let Ok(res) = hist_req.send().await {
+                            if res.status().is_success() {
+                                if let Ok(hist) = res.json::<serde_json::Value>().await {
+                                    hud_data["status"] = json!("online");
+                                    hud_data["gateway_online"] = json!(true);
+                                    if let Some(gw_lvl) = hist.get("active_reality_level").and_then(|v| v.as_u64()) {
+                                        let clamped = gw_lvl.clamp(1, 4) as u8;
+                                        shared_dial.store(clamped, std::sync::atomic::Ordering::Relaxed);
+                                        hud_data["active_reality_level"] = json!(clamped);
+                                    }
+                                    hud_data["total_events_tracked"] = hist.get("count").cloned().unwrap_or(json!(0));
+                                    if let Some(events_arr) = hist.get("events").and_then(|e| e.as_array()) {
+                                        let pushbacks = events_arr
                                             .iter()
-                                            .filter(|v| v.get("active").and_then(|a| a.as_bool()).unwrap_or(false))
-                                            .filter_map(|v| v.get("id").and_then(|id| id.as_str()).map(|s| s.to_string()))
-                                            .collect()
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    hud_data["latest_event_summary"] = json!({
-                                        "timestamp": last_ev.get("timestamp"),
-                                        "tool": last_ev.get("tool").or_else(|| last_ev.get("source")),
-                                        "reality_level": last_ev.get("reality_level").unwrap_or(&json!(active_lvl)),
-                                        "overall_rigidity": last_ev.get("overall_rigidity").or_else(|| last_ev.get("rigidity_index")),
-                                        "active_vertebrae_count": last_ev.get("active_vertebrae_count").unwrap_or(&json!(active_ids.len())),
-                                        "active_ids": active_ids,
-                                    });
+                                            .filter(|e| e.get("pushback_detected").and_then(|b| b.as_bool()).unwrap_or(false))
+                                            .count();
+                                        hud_data["pushbacks_resisted"] = json!(pushbacks);
+                                        if let Some(last_ev) = events_arr.last() {
+                                            let active_ids: Vec<String> = if let Some(ids) = last_ev.get("active_vertebra_ids").and_then(|v| v.as_array()) {
+                                                ids.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()
+                                            } else if let Some(verts) = last_ev.get("vertebrae").and_then(|v| v.as_array()) {
+                                                verts
+                                                    .iter()
+                                                    .filter(|v| v.get("active").and_then(|a| a.as_bool()).unwrap_or(false))
+                                                    .filter_map(|v| v.get("id").and_then(|id| id.as_str()).map(|s| s.to_string()))
+                                                    .collect()
+                                            } else {
+                                                Vec::new()
+                                            };
+                                            hud_data["latest_event_summary"] = json!({
+                                                "timestamp": last_ev.get("timestamp"),
+                                                "tool": last_ev.get("tool").or_else(|| last_ev.get("source")),
+                                                "reality_level": last_ev.get("reality_level").unwrap_or(&json!(active_lvl)),
+                                                "overall_rigidity": last_ev.get("overall_rigidity").or_else(|| last_ev.get("rigidity_index")),
+                                                "active_vertebrae_count": last_ev.get("active_vertebrae_count").unwrap_or(&json!(active_ids.len())),
+                                                "active_ids": active_ids,
+                                            });
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1013,5 +1020,111 @@ mod tests {
         };
         let _ = handle_rpc(&client, "", &isolated_shared, set_req).await;
         assert_eq!(gateway_clone.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn hud_telemetry_reports_offline_when_gateway_unreachable_and_online_when_healthy() {
+        use axum::{routing::get, Json, Router};
+        let _guard = crate::streaming_order_tests::ENV_LOCK.lock().await;
+
+        let prev_hud = std::env::var("SPINE_HUD_URL").ok();
+        let prev_gw = std::env::var("SPINE_GATEWAY_URL").ok();
+        let prev_tok = std::env::var("SPINE_API_TOKEN").ok();
+        std::env::remove_var("SPINE_API_TOKEN");
+
+        let shared = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(4));
+        let client = reqwest::Client::new();
+
+        // 1. Unreachable / closed loopback port must report status = "offline"
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+
+        let dead_url = format!("http://127.0.0.1:{}", dead_port);
+        std::env::set_var("SPINE_HUD_URL", &dead_url);
+        std::env::set_var("SPINE_GATEWAY_URL", &dead_url);
+
+        let offline_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(10)),
+            method: "tools/call".to_string(),
+            params: Some(json!({
+                "name": "spine_get_hud_telemetry",
+                "arguments": {}
+            })),
+        };
+        let offline_resp = handle_rpc(&client, "", &shared, offline_req)
+            .await
+            .expect("telemetry response expected");
+        let offline_text = offline_resp
+            .result
+            .as_ref()
+            .and_then(|r| r.pointer("/content/0/text"))
+            .and_then(|t| t.as_str())
+            .expect("text payload expected");
+        let offline_json: serde_json::Value = serde_json::from_str(offline_text).unwrap();
+        assert_eq!(offline_json["status"], json!("offline"));
+        assert_eq!(offline_json["gateway_online"], json!(false));
+
+        // 2. Healthy mock /api/spine/history server must report status = "online"
+        let app = Router::new().route(
+            "/api/spine/history",
+            get(|| async {
+                Json(json!({
+                    "active_reality_level": 3,
+                    "count": 2,
+                    "events": [
+                        { "timestamp": 100, "tool": "spine_reality_audit", "pushback_detected": true, "active_vertebra_ids": ["T1", "T4"] }
+                    ]
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let live_url = format!("http://127.0.0.1:{}", addr.port());
+        std::env::set_var("SPINE_HUD_URL", &live_url);
+        std::env::set_var("SPINE_GATEWAY_URL", &live_url);
+
+        let online_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(11)),
+            method: "tools/call".to_string(),
+            params: Some(json!({
+                "name": "spine_get_hud_telemetry",
+                "arguments": {}
+            })),
+        };
+        let online_resp = handle_rpc(&client, "", &shared, online_req)
+            .await
+            .expect("telemetry response expected");
+
+        match prev_hud {
+            Some(v) => std::env::set_var("SPINE_HUD_URL", v),
+            None => std::env::remove_var("SPINE_HUD_URL"),
+        }
+        match prev_gw {
+            Some(v) => std::env::set_var("SPINE_GATEWAY_URL", v),
+            None => std::env::remove_var("SPINE_GATEWAY_URL"),
+        }
+        if let Some(v) = prev_tok {
+            std::env::set_var("SPINE_API_TOKEN", v);
+        }
+
+        let online_text = online_resp
+            .result
+            .as_ref()
+            .and_then(|r| r.pointer("/content/0/text"))
+            .and_then(|t| t.as_str())
+            .expect("text payload expected");
+        let online_json: serde_json::Value = serde_json::from_str(online_text).unwrap();
+        assert_eq!(online_json["status"], json!("online"));
+        assert_eq!(online_json["gateway_online"], json!(true));
+        assert_eq!(online_json["active_reality_level"], json!(3));
+        assert_eq!(online_json["total_events_tracked"], json!(2));
+        assert_eq!(online_json["pushbacks_resisted"], json!(1));
     }
 }
