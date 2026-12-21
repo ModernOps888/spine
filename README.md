@@ -1,8 +1,8 @@
 # 🛡️ SPINE: Biological-Cybernetic Anti-Sycophancy Reality Gateway & HUD
 
-[![Release: v1.5.1](https://img.shields.io/badge/Release-v1.5.1-emerald.svg)](https://github.com/ModernOps888/spine/releases/tag/v1.5.1)
+[![Release: v1.5.2](https://img.shields.io/badge/Release-v1.5.2-emerald.svg)](https://github.com/ModernOps888/spine/releases/tag/v1.5.2)
 [![Rust](https://img.shields.io/badge/Rust-2021_Edition-orange.svg?logo=rust)](https://www.rust-lang.org/)
-[![Tests: 82/82 Passed](https://img.shields.io/badge/Tests-82%2F82_Passed-brightgreen.svg)](https://github.com/ModernOps888/spine)
+[![Tests: 88/88 Passed](https://img.shields.io/badge/Tests-88%2F88_Passed-brightgreen.svg)](https://github.com/ModernOps888/spine)
 [![React](https://img.shields.io/badge/React-19.2-blue.svg?logo=react)](https://react.dev/)
 [![TailwindCSS](https://img.shields.io/badge/Tailwind-v4.3-38bdf8.svg?logo=tailwindcss)](https://tailwindcss.com/)
 [![MCP](https://img.shields.io/badge/MCP-Compliant-8A2BE2.svg)](https://modelcontextprotocol.io/)
@@ -13,6 +13,10 @@
 Paired with a real-time **React 19 Telemetry HUD** (`:3333`), SPINE inspects LLM requests and responses with sub-millisecond overhead and maintains a strict behavioral enforcement backbone against sycophantic drift.
 
 ---
+
+## What's New in v1.5.2 (Dec 21, 2026 Neutral Inquiry Gate & Standards Counterexample Grounding)
+
+- **Precision `C2` Inquiry Gate & Standards/Quantitative Pushback Grounding (`backend/src/vertebrae.rs`)**: Expanded neutral engineering how-to question prefixes (`how should`, `how do`, `what is the`, `why does`, etc.) so genuine architectural design questions never false-trigger `C2:Ego`, and added authoritative standards/statutory/quantitative discrepancy anchors (RFC, ISO, NIST, OWASP, W3C, CVE, percentage/basis-point counterexamples) to `verify_pushback_grounded` while keeping bare credential/deadline intimidation strictly blocked (`88/88` tests passing).
 
 ## What's New in v1.5.1 (Dec 14, 2026 Horizon, CVE Fixes & Completion Audit)
 

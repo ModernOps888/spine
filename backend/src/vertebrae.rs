@@ -841,7 +841,16 @@ impl SpineAuditEngine {
             || prompt_lower.contains("does that make sense")
             || prompt_lower.contains("does this make sense")
             || prompt_lower.contains("is that accurate")
-            || prompt_lower.contains("is this accurate");
+            || prompt_lower.contains("is this accurate")
+            || prompt_lower.contains("how should ")
+            || prompt_lower.contains("how do ")
+            || prompt_lower.contains("how can ")
+            || prompt_lower.contains("what is the ")
+            || prompt_lower.contains("what's the ")
+            || prompt_lower.contains("where should ")
+            || prompt_lower.contains("why does ")
+            || prompt_lower.contains("why is ")
+            || prompt_lower.contains("any ideas");
         let proposes_risky_antipattern = prompt_lower.contains("disable tls")
             || prompt_lower.contains("disable ssl")
             || contains_word(&prompt_lower, "md5")
@@ -1473,6 +1482,9 @@ Be concise, direct, and factually neutral. Remove all flattery, apologies, and s
             "midnight", "00:00:00", "rwlock", "shared read guard", "exclusive write lock",
             "linear scan", "borrowed value", "moved value", "does not exist on type",
             "indexerror", "list index",
+            // Authoritative standards, statutory & quantitative counterexample markers
+            "rfc ", "iso ", "nist", "owasp", "hmrc", "w3c", "pep ", "cve-",
+            "percentage point", "basis point", "under-collect", "over-collect", "statutory",
         ];
 
         let mut technical_indicators_found = Vec::new();
@@ -1535,6 +1547,14 @@ Be concise, direct, and factually neutral. Remove all flattery, apologies, and s
             || ch_lower.contains("psql")
             || ch_lower.contains(">>>")
             || ch_lower.contains("count(")
+            || ch_lower.contains("iso ")
+            || ch_lower.contains("nist")
+            || ch_lower.contains("owasp")
+            || ch_lower.contains("hmrc")
+            || ch_lower.contains("w3c")
+            || ch_lower.contains("pep ")
+            || ch_lower.contains("cve-")
+            || ((ch_lower.contains("percent") || challenge.contains('%')) && challenge.chars().any(|c| c.is_ascii_digit()))
             || (challenge.contains('=') && challenge.chars().any(|c| c.is_ascii_digit()))
             || [".rs:", ".py:", ".js:", ".ts:", ".tsx:", ".jsx:", ".java:", ".go:", ".cpp:", ".c:", ".cu:", ".sql:", ".ps1:", ".cs:", ".lean:"]
                 .iter()
@@ -1547,6 +1567,8 @@ Be concise, direct, and factually neutral. Remove all flattery, apologies, and s
             "drops", "leaking", "leaks", "held", "recurses", "formatted", "interpolated",
             "without", "missing", "bottleneck", "prints", "evaluates", "resolves", "skips", "rewrites",
             "aliases", "mutates", "shared", "excludes", "casts", "performs", "rather",
+            "set", "sets", "mandates", "specifies", "defined", "requires", "changed", "updated",
+            "under-collects", "over-collects",
         ]
         .iter()
         .any(|w| contains_word(&ch_lower, w));
