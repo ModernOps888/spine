@@ -478,4 +478,5 @@ MIT License. Built by [Infinity TechStack](https://infinitytechstack.uk).
 
 - **Project SPINE Interactive 33-Vertebrae Simulator & Benchmarks:** [https://infinitytechstack.uk/spine](https://infinitytechstack.uk/spine)
 - **Companion Epistemic Grounding Engine (ChronoFact):** [https://infinitytechstack.uk/chronofact](https://infinitytechstack.uk/chronofact)
+- **Optional Zero-Coupling 3-Pillar Orchestrator (Triad Gate):** [https://github.com/ModernOps888/triad-gate](https://github.com/ModernOps888/triad-gate)
 - **Full Systems Portfolio:** [https://infinitytechstack.uk/consulting](https://infinitytechstack.uk/consulting)
