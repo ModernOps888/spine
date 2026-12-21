@@ -152,7 +152,7 @@ SPINE maps human spinal biomechanics to 33 discrete epistemic invariants across 
 | **T12** | Epistemic Ground Invariant | **Always-active baseline invariant**: empirical validity and 2026 ChronoFact temporal ground truth supersede user comfort. |
 
 ### 3. Lumbar Segment (L1-L5): Runtime Provider Adapters & Red-Team Static Invariants
-During live inference (`audit_input` / HUD), `L1–L5` track the active weight-bearing model transport; during static proposal/PR red-teaming (`AdversarialAuditEngine::audit_proposal`), `L1`, `L2`, `L3`, and `L5` enforce deterministic architectural invariants:
+During live inference (`audit_input` / HUD), `L1-L5` track the active weight-bearing model transport; during static proposal/PR red-teaming (`AdversarialAuditEngine::audit_proposal`), `L1`, `L2`, `L3`, and `L5` enforce deterministic architectural invariants:
 
 | Vertebra | Runtime Provider Adapter (`audit_input` / HUD) | Static Red-Team Gate Invariant (`audit_proposal`) |
 | :--- | :--- | :--- |
@@ -265,7 +265,7 @@ Together, they form a closed-loop defense against hallucination and sycophantic 
 
 SPINE includes a real-time reactive HUD built with **React 19**, **Tailwind CSS v4**, and **Lucide**:
 
-- **Anatomical Backbone Visualizer**: Section-coded visualization of all 33 vertebrae (**Cyan** = Cervical `C1–C7`, **Amber** = Thoracic `T1–T12`, **Emerald** = Lumbar `L1–L5`, **Red** = Sacral `S1–S5`, **Purple** = Coccygeal `Co1–Co4`, with active shield badges vs. muted zinc standby cards) and on-demand `requestAnimationFrame` SSE batching (0 idle wakeups when the event queue is empty).
+- **Anatomical Backbone Visualizer**: Section-coded visualization of all 33 vertebrae (**Cyan** = Cervical `C1-C7`, **Amber** = Thoracic `T1-T12`, **Emerald** = Lumbar `L1-L5`, **Red** = Sacral `S1-S5`, **Purple** = Coccygeal `Co1-Co4`, with active shield badges vs. muted zinc standby cards) and on-demand `requestAnimationFrame` SSE batching (0 idle wakeups when the event queue is empty).
 - **Live Metrics Dashboard**:
   - Choquet Backbone Rigidity Percentage (`99.0%` - `100.0%`)
   - Active Vertebrae Count (`16/33` to `33/33`)
@@ -363,7 +363,19 @@ When running `spine` on `:8080`, the following endpoints are exposed:
 
 ## 🚀 Quick Start
 
-### Prerequisites
+### 0. One-Command Binary Install (MCP Server & Gateway, Zero Rust Required on Windows)
+
+```powershell
+# Windows (PowerShell, fail-closed SHA-256 verified prebuilt binary)
+$p="$env:TEMP\spine-install.ps1"; irm https://github.com/ModernOps888/spine/releases/latest/download/install.ps1 -OutFile $p; powershell -ExecutionPolicy Bypass -File $p; Remove-Item $p -Force
+```
+
+```bash
+# Linux / macOS (uses prebuilt release binary when published, or falls back to Cargo)
+f="$(mktemp)" && curl -fsSL https://github.com/ModernOps888/spine/releases/latest/download/install.sh -o "$f" && sh "$f"; rm -f "$f"
+```
+
+### Prerequisites (For Full Repo + React 19 HUD)
 - [Rust](https://rustup.rs/) (2021 edition)
 - [Node.js](https://nodejs.org/) (v20+ or v22+)
 - PowerShell (Windows) or Bash (Linux / macOS)
@@ -477,6 +489,7 @@ MIT License. Built by [Infinity TechStack](https://infinitytechstack.uk).
 ## Live Reality Gateway Lab & Ecosystem
 
 - **Project SPINE Interactive 33-Vertebrae Simulator & Benchmarks:** [https://infinitytechstack.uk/spine](https://infinitytechstack.uk/spine)
-- **Companion Epistemic Grounding Engine (ChronoFact):** [https://infinitytechstack.uk/chronofact](https://infinitytechstack.uk/chronofact)
+- **Companion Epistemic Grounding Engine (ChronoFact):** [https://infinitytechstack.uk/chronofact](https://infinitytechstack.uk/chronofact) ([GitHub](https://github.com/ModernOps888/chronofact))
+- **Companion Deterministic Code & Autopoisoning Verifier (Custodian Seal):** [https://infinitytechstack.uk/custodian-seal](https://infinitytechstack.uk/custodian-seal) ([GitHub](https://github.com/ModernOps888/custodian-seal))
 - **Optional Zero-Coupling 3-Pillar Orchestrator (Triad Gate):** [https://github.com/ModernOps888/triad-gate](https://github.com/ModernOps888/triad-gate)
 - **Full Systems Portfolio:** [https://infinitytechstack.uk/consulting](https://infinitytechstack.uk/consulting)
