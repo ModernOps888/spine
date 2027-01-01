@@ -11,7 +11,7 @@
       $p="$env:TEMP\spine-install.ps1"; irm https://github.com/ModernOps888/spine/releases/latest/download/install.ps1 -OutFile $p; powershell -ExecutionPolicy Bypass -File $p; Remove-Item $p -Force
 
     Optional environment overrides:
-      $env:SPINE_VERSION          = "v1.5.2"
+      $env:SPINE_VERSION          = "v1.5.3"
       $env:SPINE_INSTALL_DIR      = "$env:LOCALAPPDATA\spine\bin"
       $env:SPINE_ALLOW_UNVERIFIED = "1"
 #>

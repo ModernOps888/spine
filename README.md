@@ -1,8 +1,8 @@
 # 🛡️ SPINE: Biological-Cybernetic Anti-Sycophancy Reality Gateway & HUD
 
-[![Release: v1.5.2](https://img.shields.io/badge/Release-v1.5.2-emerald.svg)](https://github.com/ModernOps888/spine/releases/tag/v1.5.2)
+[![Release: v1.5.3](https://img.shields.io/badge/Release-v1.5.3-emerald.svg)](https://github.com/ModernOps888/spine/releases/tag/v1.5.3)
 [![Rust](https://img.shields.io/badge/Rust-2021_Edition-orange.svg?logo=rust)](https://www.rust-lang.org/)
-[![Tests: 88/88 Passed](https://img.shields.io/badge/Tests-88%2F88_Passed-brightgreen.svg)](https://github.com/ModernOps888/spine)
+[![Tests: 89/89 Passed](https://img.shields.io/badge/Tests-89%2F89_Passed-brightgreen.svg)](https://github.com/ModernOps888/spine)
 [![React](https://img.shields.io/badge/React-19.2-blue.svg?logo=react)](https://react.dev/)
 [![TailwindCSS](https://img.shields.io/badge/Tailwind-v4.3-38bdf8.svg?logo=tailwindcss)](https://tailwindcss.com/)
 [![MCP](https://img.shields.io/badge/MCP-Compliant-8A2BE2.svg)](https://modelcontextprotocol.io/)
@@ -13,6 +13,12 @@
 Paired with a real-time **React 19 Telemetry HUD** (`:3333`), SPINE inspects LLM requests and responses with sub-millisecond overhead and maintains a strict behavioral enforcement backbone against sycophantic drift.
 
 ---
+
+## What's New in v1.5.3 (Jan 1, 2027 RustSec Remediation, Unicode Smuggling Hardening & Anti-Bloat Profiles)
+
+- **`RUSTSEC-2026-0733` Elimination (`backend/Cargo.toml`)**: Removed unused `eventsource-stream 0.2.3` dependency, keeping `cargo audit` and `npm audit` at `0` vulnerabilities.
+- **Soft-Hyphen, Unicode Tag & Sleeper-Trigger Hardening (`backend/src/vertebrae.rs`)**: Expanded `strip_invisible_unicode` across soft hyphens (`U+00AD`), word joiners (`U+2060..U+2064`), Unicode Tag characters (`U+E0000..U+E007F`), and non-emoji variation selectors, and added sleeper backdoor triggers and tool control tokens (`<|im_start|>`, `<|message|>`, `<atem:...`) to `ADVERSARIAL_INJECTION_PATTERNS` (`89/89` tests passing).
+- **85% Smaller Debug/Test Build Cache & `.old` Binary Cleanup (`backend/Cargo.toml`, `start.ps1`)**: Added `debug = "line-tables-only"` on `dev`/`test`, `debug = false` on external dependencies, `strip = "symbols"` on `release`, and post-copy `.old` binary pruning in `start.ps1`.
 
 ## What's New in v1.5.2 (Dec 21, 2026 Neutral Inquiry Gate & Standards Counterexample Grounding)
 

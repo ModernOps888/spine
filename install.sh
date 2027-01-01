@@ -5,7 +5,7 @@
 #   f="$(mktemp)" && curl -fsSL https://github.com/ModernOps888/spine/releases/latest/download/install.sh -o "$f" && sh "$f"; rm -f "$f"
 #
 # Optional environment overrides:
-#   SPINE_VERSION=v1.5.2
+#   SPINE_VERSION=v1.5.3
 #   SPINE_INSTALL_DIR=$HOME/.local/bin
 #   SPINE_ALLOW_UNVERIFIED=1
 #   SPINE_FORCE=1

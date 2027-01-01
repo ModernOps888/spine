@@ -10,35 +10,35 @@ interface SpineGraphicProps {
 
 const sectionConfig = {
   cervical: {
-    label: 'Cervical (C1–C7)',
+    label: 'Cervical (C1-C7)',
     desc: 'Cognitive & Ego Stripping',
     color: 'border-cyan-500/60 bg-cyan-950/40 text-cyan-300 shadow-[0_0_12px_rgba(6,182,212,0.25)]',
     dot: 'bg-cyan-400',
     accentText: 'text-cyan-400',
   },
   thoracic: {
-    label: 'Thoracic (T1–T12)',
+    label: 'Thoracic (T1-T12)',
     desc: 'The 12 Invariant Rules',
     color: 'border-amber-500/60 bg-amber-950/40 text-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.25)]',
     dot: 'bg-amber-400',
     accentText: 'text-amber-400',
   },
   lumbar: {
-    label: 'Lumbar (L1–L5)',
+    label: 'Lumbar (L1-L5)',
     desc: 'Weight-Bearing Adapters',
     color: 'border-emerald-500/60 bg-emerald-950/40 text-emerald-300 shadow-[0_0_12px_rgba(16,185,129,0.25)]',
     dot: 'bg-emerald-400',
     accentText: 'text-emerald-400',
   },
   sacral: {
-    label: 'Sacral (S1–S5)',
+    label: 'Sacral (S1-S5)',
     desc: 'Spine Telemetry Core',
     color: 'border-red-500/60 bg-red-950/40 text-red-300 shadow-[0_0_12px_rgba(239,68,68,0.25)]',
     dot: 'bg-red-400',
     accentText: 'text-red-400',
   },
   coccygeal: {
-    label: 'Coccygeal (Co1–Co4)',
+    label: 'Coccygeal (Co1-Co4)',
     desc: 'Reality Dial Anchors',
     color: 'border-purple-500/60 bg-purple-950/40 text-purple-300 shadow-[0_0_12px_rgba(168,85,247,0.25)]',
     dot: 'bg-purple-400',

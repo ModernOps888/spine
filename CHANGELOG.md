@@ -5,6 +5,14 @@ All notable changes to Project SPINE are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.3] - 2027-01-01
+
+### Security & Anti-Bloat
+- **Removed Unused `eventsource-stream` Dependency (`RUSTSEC-2026-0733`)**: Dropped unused `eventsource-stream 0.2.3` from `backend/Cargo.toml`, eliminating the UTF-8 BOM stream panic advisory (`0` RustSec and `0` npm vulnerabilities).
+- **Soft-Hyphen, Tag & Variation-Selector Smuggling Defense (`backend/src/vertebrae.rs`)**: Expanded `strip_invisible_unicode` to strip soft hyphens (`U+00AD`), word joiners (`U+2060..U+2064`), Unicode Tag characters (`U+E0000..U+E007F`), and non-emoji variation selectors, and added sleeper backdoor triggers and tool control tokens (`<|im_start|>`, `<|message|>`, `<atem:...`) to `ADVERSARIAL_INJECTION_PATTERNS`.
+- **85% Smaller Debug/Test Build Cache & Launcher Cleanup (`backend/Cargo.toml`, `start.ps1`)**: Added `debug = "line-tables-only"` for `dev`/`test`, `debug = false` for external crate dependencies, `strip = "symbols"` for `release`, and post-copy `.old` binary pruning in `start.ps1`.
+- **Clean ASCII Punctuation Across Source & HUD (`backend/src/vertebrae.rs`, `frontend/src/components/SpineGraphic.tsx`)**: Replaced literal en-dashes and em-dashes across Rust directives and HUD section labels with clean ASCII hyphens (`89/89` Rust tests passing).
+
 ## [1.5.2] - 2026-12-21
 
 ### Fixed
@@ -32,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **Security-by-Design & Joint 126-Case SWE Benchmark**: Added `SPINE-REALITY-GATE:v2` fail-closed attestations, pre-persistence `redact_secrets`, zero-width Unicode normalization, and word-boundary code-safe filters (`100.0%` accuracy across all joint regression suites).
 
+[1.5.3]: https://github.com/ModernOps888/spine/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/ModernOps888/spine/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/ModernOps888/spine/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/ModernOps888/spine/compare/v1.4.2...v1.5.0

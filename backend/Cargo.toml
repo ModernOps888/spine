@@ -1,6 +1,6 @@
 [package]
 name = "spine-gateway"
-version = "1.5.2"
+version = "1.5.3"
 edition = "2021"
 
 [dependencies]
@@ -11,7 +11,6 @@ reqwest = { version = "0.12", features = ["json", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 futures-util = "0.3"
-eventsource-stream = "0.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dotenvy = "0.15"
@@ -22,6 +21,20 @@ aho-corasick = "1.1"
 
 [dev-dependencies]
 proptest = "1"
+
+# Anti-bloat profiles: keep file/line panic backtraces for SPINE while stripping
+# external dependency CodeView/PDB debug symbols on Windows MSVC builds.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.release]
+strip = "symbols"
 
 [lints.rust]
 unsafe_code = "forbid"

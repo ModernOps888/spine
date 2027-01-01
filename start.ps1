@@ -37,6 +37,7 @@ if (Test-Path $releaseBin) {
                 Move-Item -Path $binPath -Destination $oldPath -Force -ErrorAction SilentlyContinue
             }
             Copy-Item $releaseBin $binPath -Force -ErrorAction SilentlyContinue
+            Get-ChildItem "$binDir\*.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         } catch {}
     }
 } elseif (Test-Path $binPath) {

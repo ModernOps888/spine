@@ -370,7 +370,7 @@ async fn handle_rpc(
                     },
                     {
                         "name": "spine_execute_grounded_reality",
-                        "description": "Execute query on active Dec 2026 models (Gemini 4 Carbon/Neon, GPT-6.3 Astra, Claude Mythos 5.2 / Opus 5.5, Grok 4.7) with Co4 invariants and ChronoFact calibration.",
+                        "description": "Execute query on active frontier models (Gemini 4 Carbon/Neon, GPT-6.3 Astra, Claude Mythos 5.2 / Opus 5.5, Grok 4.7) with Co4 invariants and ChronoFact calibration.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
